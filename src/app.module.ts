@@ -7,6 +7,7 @@ import { AuditLogModule } from '@/routes/audit-log/audit-log.module'
 import { VoucherModule } from '@/routes/voucher/voucher.module'
 import { CustomerModule } from '@/routes/customer/customer.module'
 import { BranchModule } from '@/routes/branch/branch.module'
+import { InvoiceModule } from '@/routes/invoice/invoice.module'
 import { LedgerAccountModule } from '@/routes/ledger-account/ledger-account.module'
 import { MiddlewareConsumer, Module, NestModule, OnModuleInit } from '@nestjs/common'
 import { AppController } from './app.controller'
@@ -112,6 +113,7 @@ import { ReservationModule } from './routes/reservation/reservation.module';
     }),
     RemindersModule,
     ReservationModule,
+    InvoiceModule,
   ],
   controllers: [AppController],
   providers: [

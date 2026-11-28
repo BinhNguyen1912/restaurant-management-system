@@ -38,6 +38,8 @@ export const ReservationSchema = z.object({
   ]),
   depositAmount: z.number().nullable(),
   depositPercent: z.number().nullable(),
+  /** bản chất khoản cọc — xem depositKind trong reservation.constant.ts */
+  depositKind: z.enum(['SECURITY', 'PREPAYMENT']),
   createdById: z.number().nullable(),
   updatedById: z.number().nullable(),
   deletedById: z.number().nullable(),

@@ -1,0 +1,79 @@
+import { moneyOutputSchema } from '@/shared/models/shared-money.model'
+import z from 'zod'
+
+/**
+ * Phiếu tính tiền cho khách.
+ *
+ * Đây là **phiếu in nội bộ**, KHÔNG phải hoá đơn điện tử có mã của cơ quan thuế: hoá đơn điện tử
+ * do nhà cung cấp dịch vụ hoá đơn phát hành theo NĐ 254/2026/NĐ-CP + TT 91/2026/TT-BTC. Phiếu
+ * này không thay thế nghĩa vụ xuất hoá đơn, nó chỉ là chứng từ để khách xem/lưu/in lại.
+ */
+
+/** SĐT trên phiếu là tuỳ chọn — khách vãng lai không có số vẫn phải in được phiếu */
+const phoneOptional = z
+  .string()
+  .trim()
+  .max(32)
+  .optional()
+  .transform((value) => (value ? value : undefined))
+
+export const IssueInvoiceSchema = z.object({
+  /** đơn đã thu tiền mới được cấp phiếu */
+  orderId: z.coerce.number().int().positive(),
+  customerName: z.string().trim().min(1, 'Tên khách không được để trống').max(255),
+  customerPhone: phoneOptional,
+  /** ghi chú in dưới phiếu (ví dụ: "khách thanh toán chuyển khoản") */
+  note: z.string().trim().max(255).optional(),
+})
+
+export const InvoiceParamSchema = z.object({ id: z.coerce.number().int().positive() })
+
+export const InvoiceOrderParamSchema = z.object({ orderId: z.coerce.number().int().positive() })
+
+/** Đầu phiếu: chụp lại tại thời điểm cấp, không đọc lại từ bảng Branch khi in */
+export const InvoiceBranchSnapshotSchema = z.object({
+  name: z.string(),
+  address: z.string(),
+  logo: z.string().nullable(),
+  phone: z.string().nullable(),
+  taxCode: z.string().nullable(),
+  /** giá menu đã gồm VAT chưa — quyết định phiếu ghi "VAT đã bao gồm" hay "VAT cộng thêm" */
+  pricesIncludeTax: z.boolean(),
+})
+
+export const InvoiceLineSnapshotSchema = z.object({
+  productName: z.string(),
+  skuValue: z.string(),
+  quantity: z.number(),
+  unitPrice: moneyOutputSchema,
+  amount: moneyOutputSchema,
+})
+
+export const InvoiceSchema = z.object({
+  id: z.number(),
+  branchId: z.number(),
+  orderId: z.number(),
+  code: z.string(),
+  customerName: z.string(),
+  customerPhone: z.string().nullable(),
+  subtotal: moneyOutputSchema,
+  discountTotal: moneyOutputSchema,
+  serviceChargeAmount: moneyOutputSchema,
+  taxRate: moneyOutputSchema,
+  taxTotal: moneyOutputSchema,
+  tipAmount: moneyOutputSchema,
+  grandTotal: moneyOutputSchema,
+  currency: z.string(),
+  branchSnapshot: InvoiceBranchSnapshotSchema,
+  itemsSnapshot: z.array(InvoiceLineSnapshotSchema),
+  note: z.string().nullable(),
+  issuedAt: z.date(),
+  issuedById: z.number().nullable(),
+})
+
+export const InvoiceListResSchema = z.object({ data: z.array(InvoiceSchema) })
+
+export type IssueInvoiceType = z.infer<typeof IssueInvoiceSchema>
+export type InvoiceType = z.infer<typeof InvoiceSchema>
+export type InvoiceBranchSnapshotType = z.infer<typeof InvoiceBranchSnapshotSchema>
+export type InvoiceLineSnapshotType = z.infer<typeof InvoiceLineSnapshotSchema>

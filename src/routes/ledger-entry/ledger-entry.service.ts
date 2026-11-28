@@ -14,6 +14,9 @@ import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { toMoneyNumbers } from '@/shared/service/money-serializer'
 import { resolveBranchScope } from '@/shared/service/branch.resolver'
+import { formatInTimeZone } from 'date-fns-tz'
+import { SYSTEM_TIME_ZONE } from '@/shared/config/timezone'
+import { toDay } from '@/routes/reports/revenue-summary'
 
 /**
  * Nhật ký sổ cái + kiểm tra cân đối.
@@ -42,13 +45,27 @@ export class LedgerEntryService {
    * Các DÒNG của sổ quỹ để chứng minh 4 con số trên thẻ.
    * Cùng phạm vi chi nhánh với `cashBook` — lệch phạm vi thì dòng không khớp thẻ, mất tin cậy.
    */
+  /**
+   * Kỳ mặc định của sổ quỹ: từ đầu THÁNG hiện tại (ngày địa phương) tới hôm nay.
+   *
+   * Không dùng `toISOString()`: nó trả ngày UTC, nên từ 00:00 đến 07:00 giờ VN nó vẫn là "hôm
+   * qua" — kỳ mặc định kết thúc ở 23:59 hôm qua và mọi khoản thu/chi vừa ghi trong ca sáng sớm
+   * biến mất khỏi sổ quỹ (quỹ đứng yên dù tiền đã vào két). Hai endpoint (thẻ + dòng) phải dùng
+   * CÙNG một kỳ, nếu không dòng không khớp thẻ.
+   */
+  private cashBookRange(query: { fromDate?: string; toDate?: string }) {
+    const today = formatInTimeZone(new Date(), SYSTEM_TIME_ZONE, 'yyyy-MM-dd')
+    return {
+      fromDate: toDay(query.fromDate) ?? `${today.slice(0, 7)}-01`,
+      toDate: toDay(query.toDate) ?? today,
+    }
+  }
+
   async cashBookLines(
     query: CashBookLineQueryType & { account?: 'CASH' | 'BANK' },
     actor?: { userId?: number | null; roleName?: string | null },
   ) {
-    const today = new Date()
-    const fromDate = query.fromDate ?? new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10)
-    const toDate = query.toDate ?? today.toISOString().slice(0, 10)
+    const { fromDate, toDate } = this.cashBookRange(query)
     const branchId = await resolveBranchScope(this.prismaService, actor, query.branchId)
 
     const accountCodes =
@@ -77,9 +94,7 @@ export class LedgerEntryService {
     query: CashBookQueryType,
     actor?: { userId?: number | null; roleName?: string | null },
   ) {
-    const today = new Date()
-    const fromDate = query.fromDate ?? new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10)
-    const toDate = query.toDate ?? today.toISOString().slice(0, 10)
+    const { fromDate, toDate } = this.cashBookRange(query)
 
     // Người không phải ADMIN: bỏ qua `branchId` client gửi, ép về chi nhánh của họ.
     const branchId = await resolveBranchScope(this.prismaService, actor, query.branchId)

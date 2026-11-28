@@ -39,6 +39,9 @@ const StaffPolicy: RolePolicy = {
   DASHBOARD: ['POST'],
   // Ca làm việc + két tiền mặt: thu ngân mở/đóng ca và ghi thu chi trong ca của mình
   'CASH-SHIFTS': ['GET', 'POST'],
+  // Phiếu tính tiền: thu ngân cấp phiếu (POST) và in lại (GET). Đơn đã thu tiền mới cấp được —
+  // chốt chặn nằm ở InvoiceRepo, không phải ở quyền.
+  INVOICES: ['GET', 'POST'],
   // Nhật ký sổ cái + đối soát: dữ liệu kế toán, chỉ ADMIN (STAFF xem được ca/két của mình)
   LEDGER: [],
   // Báo cáo doanh thu (đọc projection từ sổ cái): dữ liệu tài chính, chỉ ADMIN
@@ -83,6 +86,8 @@ const AccountantPolicy: RolePolicy = {
   DASHBOARD: ['GET', 'POST'],
   // danh muc tai khoan ke toan: chi doc de doi chieu so
   'LEDGER-ACCOUNTS': ['GET'],
+  // phiếu tính tiền đã cấp: kế toán đọc để đối chiếu với sổ cái, không tự cấp phiếu
+  INVOICES: ['GET'],
   // noi dung menu de biet mon nao ban chay (chi doc)
   PRODUCT: ['GET'],
   CATEGORY: ['GET'],

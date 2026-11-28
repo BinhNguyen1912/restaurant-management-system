@@ -446,9 +446,12 @@ export class CustomerService {
         throw new BadRequestException({ message: 'Error.OrderAlreadyPaidCannotChangeMoney', path: 'orderId' })
       }
 
+      // Dòng đã huỷ món KHÔNG còn là tiền của đơn: tính lại `subtotal` từ cả danh sách là cộng
+      // lại phần vừa trả cho khách (đổi 10 điểm mà hoá đơn tăng thêm giá món đã huỷ).
+      const liveItems = order.items.filter((item) => !item.voidedAt)
       // Đơn không có dòng món thì KHÔNG tính lại được tiền: `computeOrderMoney` lấy `items` làm
       // gốc, nên với đơn rỗng nó ra subtotal = 0 và hoá đơn thành 0 đồng. Từ chối thay vì phá đơn.
-      if (order.items.length === 0) {
+      if (liveItems.length === 0) {
         throw new BadRequestException({ message: 'Error.OrderNotEligibleForPoints', path: 'orderId' })
       }
 
@@ -464,7 +467,7 @@ export class CustomerService {
       }
 
       const money = computeOrderMoney({
-        lines: order.items.map((item) => ({ price: item.skuPrice, quantity: item.quantity })),
+        lines: liveItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity })),
         discountTotal: new Prisma.Decimal(order.discountTotal).plus(value),
         taxRate: order.taxRate,
         serviceChargeRate: order.serviceChargeRate,

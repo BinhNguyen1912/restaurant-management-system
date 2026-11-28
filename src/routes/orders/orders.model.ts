@@ -46,6 +46,10 @@ export const OrderItemSchema = z.object({
   productTranslations: z.array(z.any()),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /** huỷ món tại dòng (xem ProductSKUSnapshot.voidedAt) — thiếu ở đây là FE không biết dòng đã huỷ */
+  voidedAt: z.coerce.date().nullable().optional(),
+  voidedById: z.number().nullable().optional(),
+  voidReason: z.string().nullable().optional(),
 })
 
 export const OrderGuestSchema = guestSchema.extend({
@@ -117,6 +121,44 @@ export const OrderIdParamSchema = z.object({
   id: z.coerce.number().int().positive(),
 })
 
+/** Huỷ MỘT MÓN: `id` = đơn, `itemId` = dòng món (ProductSKUSnapshot.id) trong đơn đó */
+export const VoidOrderItemParamSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  itemId: z.coerce.number().int().positive(),
+})
+
+export const VoidOrderItemBodySchema = z.object({
+  /** Lý do — bắt buộc: hoá đơn nhỏ hơn số món khách gọi phải giải trình được */
+  reason: z.string().trim().min(1, 'Huỷ món phải ghi lý do').max(255),
+})
+
+/**
+ * Kết quả huỷ một món: đơn SAU khi tính lại tiền.
+ *
+ * Không dùng `OrderDetailSchema`: include của đường ghi không có `payment`/`createdBy`, và trả về
+ * đúng những trường quầy thu ngân cần để vẽ lại tổng tiền.
+ */
+export const VoidOrderItemResSchema = z.object({
+  order: z.object({
+    id: z.number(),
+    status: z.enum([
+      OrderStatus.PENDING,
+      OrderStatus.CONFIRMED,
+      OrderStatus.PREPARING,
+      OrderStatus.READY,
+      OrderStatus.COMPLETED,
+      OrderStatus.CANCELLED,
+      OrderStatus.PAID,
+    ]),
+    subtotal: moneyOutputSchema,
+    discountTotal: moneyOutputSchema,
+    serviceChargeAmount: moneyOutputSchema,
+    taxTotal: moneyOutputSchema,
+    grandTotal: moneyOutputSchema,
+    items: z.array(ProductSKUSnapshotSchema),
+  }),
+})
+
 export const GuestIdParamSchema = z.object({
   guestId: z.coerce.number().int().positive(),
 })
@@ -143,3 +185,6 @@ export type OrdersListResType = z.infer<typeof OrdersListResSchema>
 export type OrderIdParamType = z.infer<typeof OrderIdParamSchema>
 export type GuestIdParamType = z.infer<typeof GuestIdParamSchema>
 export type PayGuestOrdersType = z.infer<typeof PayGuestOrdersSchema>
+export type VoidOrderItemParamType = z.infer<typeof VoidOrderItemParamSchema>
+export type VoidOrderItemBodyType = z.infer<typeof VoidOrderItemBodySchema>
+export type VoidOrderItemResType = z.infer<typeof VoidOrderItemResSchema>

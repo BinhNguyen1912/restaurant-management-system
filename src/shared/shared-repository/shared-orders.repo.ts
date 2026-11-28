@@ -996,6 +996,161 @@ export class SharedOrdersRepo {
     }
   }
 
+  /**
+   * Huỷ MỘT MÓN trong đơn đang mở (khách đổi ý, bếp báo hết nguyên liệu, gọi nhầm).
+   *
+   * Dòng bị huỷ KHÔNG bị xoá và KHÔNG bị trừ số lượng: nó ở lại với `voidedAt/voidReason` để đối
+   * soát — hoá đơn nhỏ hơn số món khách gọi là chuyện phải giải trình được. Mọi chỗ tính tiền đều
+   * lọc `voidedAt: null`, nên dòng đó hết được tính tiền ngay từ lần tính kế tiếp.
+   *
+   * Chặn ba trường hợp: đơn đã huỷ, đơn đã thu tiền (sửa tiền sau khi thu là lệch sổ), và dòng đã
+   * huỷ trước đó (huỷ hai lần thì hoàn kho hai lần).
+   */
+  async voidOrderItem({
+    orderId,
+    itemId,
+    reason,
+    voidedById,
+    actorRole,
+    branchId,
+  }: {
+    orderId: number
+    itemId: number
+    reason: string
+    voidedById: number
+    actorRole?: string | null
+    branchId?: number
+  }): Promise<{ order: any; socketId: string; stockRestore: { ingredientId: number; quantity: number }[] }> {
+    const trimmedReason = reason?.trim()
+    if (!trimmedReason) {
+      throw new BadRequestException('Error.VoidReasonRequired')
+    }
+
+    const resultPromise = this.prismaService.$transaction(async (tx) => {
+      const current = await tx.order.findFirst({
+        where: { id: orderId, ...(branchId ? { branchId } : {}) },
+        select: {
+          id: true,
+          status: true,
+          branchId: true,
+          paymentId: true,
+          discountTotal: true,
+          taxRate: true,
+          serviceChargeRate: true,
+          grandTotal: true,
+          items: {
+            select: { id: true, skuId: true, productName: true, skuPrice: true, quantity: true, voidedAt: true },
+          },
+          payment: { select: { status: true } },
+          branch: { select: { pricesIncludeTax: true } },
+        },
+      })
+      if (!current) throw new BadRequestException(`Không tìm thấy đơn #${orderId}`)
+      if (current.status === OrderStatus.CANCELLED) {
+        throw new BadRequestException('Error.OrderCancelledCannotChange')
+      }
+      const paymentStatus = current.payment?.status
+      if (
+        current.status === OrderStatus.PAID ||
+        paymentStatus === PaymentStatus.SUCCESS ||
+        paymentStatus === PaymentStatus.PARTIALLY_REFUNDED
+      ) {
+        throw new BadRequestException('Error.OrderAlreadyPaidCannotChangeMoney')
+      }
+
+      const item = current.items.find((row) => row.id === itemId)
+      if (!item) throw new BadRequestException('Error.OrderItemNotFound')
+      if (item.voidedAt) throw new BadRequestException('Error.OrderItemAlreadyVoided')
+
+      const voidedAt = new Date()
+      await tx.productSKUSnapshot.update({
+        where: { id: itemId },
+        data: { voidedAt, voidedById, voidReason: trimmedReason },
+      })
+
+      const remaining = current.items.filter((row) => row.id !== itemId && !row.voidedAt)
+      const voidedAmount = new Prisma.Decimal(item.skuPrice).mul(item.quantity).toDecimalPlaces(2)
+      const money = computeOrderMoney({
+        lines: remaining.map((row) => ({ price: row.skuPrice, quantity: row.quantity })),
+        discountTotal: current.discountTotal,
+        taxRate: current.taxRate,
+        serviceChargeRate: current.serviceChargeRate,
+        pricesIncludeTax: current.branch?.pricesIncludeTax ?? true,
+      })
+
+      const updatedOrder = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          discountTotal: money.discountTotal,
+          subtotal: money.subtotal,
+          serviceChargeAmount: money.serviceChargeAmount,
+          taxTotal: money.taxTotal,
+          grandTotal: money.grandTotal,
+          updatedById: voidedById,
+        },
+        include: {
+          items: true,
+          guest: true,
+          tableNode: { select: { id: true, name: true } },
+        },
+      })
+
+      // Tiền phải thu đi theo số món còn lại; khách chưa trả nên Payment PENDING còn sửa được.
+      if (current.paymentId && paymentStatus === PaymentStatus.PENDING) {
+        await tx.payment.update({ where: { id: current.paymentId }, data: { amount: money.grandTotal } })
+      }
+
+      await this.auditLogService.record(
+        {
+          actorId: voidedById,
+          actorRole: actorRole ?? null,
+          action: 'ORDER_ITEM_VOIDED',
+          entityType: 'ORDER',
+          entityId: orderId,
+          before: {
+            itemId,
+            skuId: item.skuId,
+            productName: item.productName,
+            quantity: item.quantity,
+            amount: voidedAmount.toString(),
+            grandTotal: current.grandTotal.toString(),
+          },
+          after: {
+            itemId,
+            voidedAt: voidedAt.toISOString(),
+            grandTotal: updatedOrder.grandTotal.toString(),
+          },
+          reason: trimmedReason,
+          branchId: current.branchId,
+        },
+        tx,
+      )
+
+      // Nguyên liệu của món bị huỷ quay lại kho; chỉ món đó, không phải cả đơn.
+      const stockRestore = await this.computeOrderIngredientUsage(tx, [{ skuId: item.skuId, quantity: item.quantity }])
+
+      return { order: updatedOrder, stockRestore }
+    })
+
+    const { order, stockRestore } = await resultPromise
+    if (stockRestore.length > 0) {
+      await this.revertDeductedStock(stockRestore)
+    }
+
+    const guestId = order.guest?.id
+    const socketRecord = guestId
+      ? await this.prismaService.socket.findFirst({ where: { guestId } })
+      : null
+    if (socketRecord) {
+      this.appGateway.server.to(socketRecord.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, {
+        message: 'Một món trong đơn đã được huỷ',
+        order,
+      })
+    }
+
+    return { order, socketId: socketRecord?.socketId ?? '', stockRestore }
+  }
+
   async updateOrder({
     data,
     updatedById,
@@ -1040,7 +1195,7 @@ export class SharedOrdersRepo {
             grandTotal: true,
             taxRate: true,
             serviceChargeRate: true,
-            items: { select: { skuId: true, skuPrice: true, quantity: true } },
+            items: { select: { skuId: true, skuPrice: true, quantity: true, voidedAt: true } },
             payment: { select: { status: true } },
             branch: { select: { pricesIncludeTax: true } },
           },
@@ -1069,17 +1224,24 @@ export class SharedOrdersRepo {
         }
 
         if (quantityChanged) {
+          // Chỉ sửa dòng CÒN SỐNG: dòng đã huỷ món không được hồi sinh bằng cách đổi số lượng.
           await tx.productSKUSnapshot.updateMany({
-            where: { orderId, skuId },
+            where: { orderId, skuId, voidedAt: null },
             data: { quantity },
           })
         }
 
-        const nextItems = current.items.map((item) => ({
-          skuId: item.skuId,
-          price: item.skuPrice,
-          quantity: quantityChanged && item.skuId === skuId ? quantity! : item.quantity,
-        }))
+        /**
+         * Dòng đã huỷ món KHÔNG được tính tiền — kể cả khi ai đó đổi số lượng của món khác
+         * trên cùng đơn. Bỏ `voidedAt` ở đây là hoá đơn tự cộng lại phần khách đã huỷ.
+         */
+        const nextItems = current.items
+          .filter((item) => !item.voidedAt)
+          .map((item) => ({
+            skuId: item.skuId,
+            price: item.skuPrice,
+            quantity: quantityChanged && item.skuId === skuId ? quantity! : item.quantity,
+          }))
 
         // ---- tiền: tính lại TỪ SỐ LIỆU MỚI, không chỉ khi đổi giảm giá (ADR 0001 D6) ----
         let moneyUpdate: Record<string, Prisma.Decimal> = {}

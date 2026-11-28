@@ -1,0 +1,187 @@
+import { BadRequestException, Injectable } from '@nestjs/common'
+import { Invoice as PrismaInvoice, Prisma } from '@prisma/client'
+import { PrismaService } from '@/shared/service/prisma.service'
+import { AuditLogService } from '@/shared/service/audit-log.service'
+import { normalizeCustomerPhone } from '@/routes/customer/customer.identity'
+import { OrderStatus, PaymentStatus } from '@/shared/constants/order.constant'
+import { IssueInvoiceType, InvoiceBranchSnapshotType, InvoiceLineSnapshotType } from '@/routes/invoice/invoice.model'
+
+/**
+ * Cấp phiếu tính tiền cho một đơn ĐÃ THU TIỀN.
+ *
+ * Bốn quyết định ở đây:
+ *
+ * 1. **Chỉ đơn PAID.** Phiếu tính tiền gắn với tiền đã thu; cấp trước khi thu là in một con số
+ *    chưa có thật, và huỷ đơn sau đó thì phiếu đã ra khỏi cửa hàng.
+ * 2. **1 đơn = 1 phiếu.** Cấp lại trả về đúng phiếu cũ (in lại), không cấp số mới — nếu không,
+ *    cùng một bữa ăn có nhiều số phiếu và không đối soát được.
+ * 3. **Số phiếu cấp bằng `InvoiceSequence` upsert + increment** trong transaction, không `count()+1`:
+ *    hai quầy bấm cùng lúc sẽ ra cùng một số.
+ * 4. **Chụp lại đầu phiếu + dòng hàng.** Đổi địa chỉ/logo chi nhánh hoặc sửa đơn về sau không làm
+ *    sai phiếu đã in cho khách.
+ */
+@Injectable()
+export class InvoiceRepo {
+  constructor(
+    private readonly prismaService: PrismaService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
+
+  /** Năm của số phiếu tính theo múi giờ chi nhánh (00:00 ngày 1/1 ở VN, không phải theo UTC) */
+  private branchYear(timezone: string, now: Date): number {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric' }).formatToParts(now)
+      const year = Number(parts.find((part) => part.type === 'year')?.value)
+      return Number.isFinite(year) ? year : now.getFullYear()
+    } catch {
+      return now.getFullYear()
+    }
+  }
+
+  async findById(id: number, branchId?: number): Promise<PrismaInvoice | null> {
+    return (await this.prismaService.invoice.findFirst({
+      where: { id, ...(branchId ? { branchId } : {}) },
+    }))
+  }
+
+  async findByOrderId(orderId: number, branchId?: number): Promise<PrismaInvoice | null> {
+    return (await this.prismaService.invoice.findFirst({
+      where: { orderId, ...(branchId ? { branchId } : {}) },
+    }))
+  }
+
+  async issue({
+    body,
+    issuedById,
+    actorRole,
+    branchId,
+  }: {
+    body: IssueInvoiceType
+    issuedById: number
+    actorRole?: string | null
+    branchId?: number
+  }): Promise<PrismaInvoice> {
+    const phone = body.customerPhone ? normalizeCustomerPhone(body.customerPhone) : null
+    if (body.customerPhone && !phone) {
+      throw new BadRequestException('Error.InvalidPhoneNumber')
+    }
+
+    const existing = await this.findByOrderId(body.orderId, branchId)
+    if (existing) return existing
+
+    try {
+      return (await this.prismaService.$transaction(async (tx) => {
+        const order = await tx.order.findFirst({
+          where: { id: body.orderId, deletedAt: null, ...(branchId ? { branchId } : {}) },
+          select: {
+            id: true,
+            status: true,
+            branchId: true,
+            subtotal: true,
+            discountTotal: true,
+            serviceChargeAmount: true,
+            taxRate: true,
+            taxTotal: true,
+            tipAmount: true,
+            grandTotal: true,
+            currency: true,
+            payment: { select: { status: true } },
+            items: {
+              select: { productName: true, skuValue: true, quantity: true, skuPrice: true, voidedAt: true },
+              orderBy: { id: 'asc' },
+            },
+            branch: { select: { code: true, name: true, address: true, logo: true, phone: true, taxCode: true, timezone: true, pricesIncludeTax: true } },
+          },
+        })
+        if (!order) throw new BadRequestException('Error.OrderNotFound')
+
+        const paymentStatus = order.payment?.status
+        if (order.status !== OrderStatus.PAID || (paymentStatus && paymentStatus !== PaymentStatus.SUCCESS)) {
+          throw new BadRequestException('Error.InvoiceRequiresPaidOrder')
+        }
+
+        const now = new Date()
+        const year = this.branchYear(order.branch?.timezone ?? 'Asia/Ho_Chi_Minh', now)
+        // increment trong 1 câu upsert: nguyên tử, không cần khoá bảng
+        const sequence = await tx.invoiceSequence.upsert({
+          where: { branchId_year: { branchId: order.branchId, year } },
+          update: { lastNumber: { increment: 1 } },
+          create: { branchId: order.branchId, year, lastNumber: 1 },
+        })
+
+        const lines: InvoiceLineSnapshotType[] = order.items
+          // dòng đã huỷ món không lên phiếu: khách không trả tiền cho món đó
+          .filter((item) => !item.voidedAt)
+          .map((item) => ({
+            productName: item.productName,
+            skuValue: item.skuValue,
+            quantity: item.quantity,
+            unitPrice: Number(item.skuPrice),
+            amount: Number(new Prisma.Decimal(item.skuPrice).mul(item.quantity).toDecimalPlaces(2)),
+          }))
+
+        const branchSnapshot: InvoiceBranchSnapshotType = {
+          name: order.branch?.name ?? '',
+          address: order.branch?.address ?? '',
+          logo: order.branch?.logo ?? null,
+          phone: order.branch?.phone ?? null,
+          taxCode: order.branch?.taxCode ?? null,
+          pricesIncludeTax: order.branch?.pricesIncludeTax ?? true,
+        }
+
+        const code = `${order.branch?.code ?? 'CN'}-${year}-${String(sequence.lastNumber).padStart(6, '0')}`
+
+        const invoice = await tx.invoice.create({
+          data: {
+            branchId: order.branchId,
+            orderId: order.id,
+            code,
+            customerName: body.customerName.trim(),
+            customerPhone: phone,
+            subtotal: order.subtotal,
+            discountTotal: order.discountTotal,
+            serviceChargeAmount: order.serviceChargeAmount,
+            taxRate: order.taxRate,
+            taxTotal: order.taxTotal,
+            tipAmount: order.tipAmount,
+            grandTotal: order.grandTotal,
+            currency: order.currency,
+            branchSnapshot: branchSnapshot as unknown as Prisma.InputJsonValue,
+            itemsSnapshot: lines as unknown as Prisma.InputJsonValue,
+            note: body.note?.trim() || null,
+            issuedAt: now,
+            issuedById,
+          },
+        })
+
+        await this.auditLogService.record(
+          {
+            actorId: issuedById,
+            actorRole: actorRole ?? null,
+            action: 'INVOICE_ISSUED',
+            entityType: 'INVOICE',
+            entityId: invoice.id,
+            before: null,
+            after: {
+              code: invoice.code,
+              orderId: order.id,
+              grandTotal: invoice.grandTotal.toString(),
+              lineCount: lines.length,
+            },
+            branchId: order.branchId,
+          },
+          tx,
+        )
+
+        return invoice
+      }))
+    } catch (error) {
+      // Hai quầy bấm cùng lúc: một bên thắng unique(orderId), bên kia đọc lại phiếu vừa tạo.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const invoice = await this.findByOrderId(body.orderId, branchId)
+        if (invoice) return invoice
+      }
+      throw error
+    }
+  }
+}

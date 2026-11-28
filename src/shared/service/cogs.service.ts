@@ -28,7 +28,8 @@ export class CogsService {
     const client = tx ?? this.prismaService
 
     const items = await client.productSKUSnapshot.findMany({
-      where: { orderId },
+      // Món đã huỷ không sinh giá vốn: nguyên liệu của nó đã được hoàn lại kho lúc huỷ.
+      where: { orderId, voidedAt: null },
       select: { skuId: true, quantity: true },
     })
     if (!items.length) return null

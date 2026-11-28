@@ -122,6 +122,10 @@ model Branch {
   code              String   @unique @db.VarChar(50)
   name              String   @db.VarChar(255)
   address           String   @default("")
+  /// Đầu phiếu tính tiền: logo, điện thoại, mã số thuế. Rỗng = phiếu không in ba dòng đó.
+  logo              String?  @db.VarChar(1000)
+  phone             String?  @db.VarChar(32)
+  taxCode           String?  @db.VarChar(20)
   timezone          String   @default("Asia/Ho_Chi_Minh") @db.VarChar(64)
   isActive          Boolean  @default(true)
   /// VAT (%) áp cho hoá đơn của chi nhánh — 0 = không tính thuế
@@ -146,6 +150,8 @@ model Branch {
   dailySummaries     DailyBranchSummary[]
   reconciliationRuns ReconciliationRun[]
   auditLogs          AuditLog[]
+  invoices           Invoice[]
+  invoiceSequences   InvoiceSequence[]
 }
 
 /// Projection doanh thu theo (ngày, chi nhánh, tiền tệ) — đọc từ SỔ CÁI, không cộng Order.status.
@@ -267,6 +273,9 @@ model User {
   updatedReservation          Reservation[]         @relation("ReservationUpdateBy")
   reservations                Reservation[]         @relation("ReservationUser")
   reviews                     Review[]
+  /// các dòng đơn bị huỷ món (void) — dòng vẫn còn trong đơn, chỉ không tính tiền
+  voidedOrderItems            ProductSKUSnapshot[]  @relation("OrderItemVoidedBy")
+  issuedInvoices              Invoice[]             @relation("InvoiceIssuedBy")
   createdRoles                Role[]                @relation("RoleCreateBy")
   deletedRoles                Role[]                @relation("RoleDeleteBy")
   updatedRoles                Role[]                @relation("RoleUpdateBy")
@@ -534,21 +543,29 @@ model SKUStockCache {
 }
 
 model ProductSKUSnapshot {
-  id                  Int      @id @default(autoincrement())
-  productName         String   @db.VarChar(500)
-  skuValue            String   @db.VarChar(500)
+  id                  Int       @id @default(autoincrement())
+  productName         String    @db.VarChar(500)
+  skuValue            String    @db.VarChar(500)
   skuId               Int
   orderId             Int?
-  createdAt           DateTime @default(now())
+  createdAt           DateTime  @default(now())
   image               String
   productId           Int?
   /// [ProducTranslations]
   productTranslations Json
   quantity            Int
-  skuPrice            Decimal  @db.Decimal(14, 2)
-  order               Order?   @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  product             Product? @relation(fields: [productId], references: [id], onUpdate: NoAction)
-  sku                 SKU      @relation(fields: [skuId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  skuPrice            Decimal   @db.Decimal(14, 2)
+  /// Huỷ món tại chỗ: dòng ở lại trong đơn (còn đối soát "đã gọi rồi huỷ") nhưng không tính tiền.
+  /// Không xoá dòng: xoá thì mất dấu vết vì sao hoá đơn nhỏ hơn số món khách gọi.
+  voidedAt            DateTime?
+  voidedById          Int?
+  voidReason          String?   @db.VarChar(255)
+  order               Order?    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  product             Product?  @relation(fields: [productId], references: [id], onUpdate: NoAction)
+  sku                 SKU       @relation(fields: [skuId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  voidedBy            User?     @relation("OrderItemVoidedBy", fields: [voidedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([orderId, voidedAt])
 }
 
 model Order {
@@ -596,6 +613,8 @@ model Order {
   products            Product[]            @relation("OrderToProduct")
   /// điểm khách đã dùng để giảm giá đơn này (huỷ đơn thì các dòng bị void, điểm về lại)
   pointRedemptions    PointRedemption[]
+  /// phiếu tính tiền đã cấp cho đơn này (1 đơn = 1 phiếu; in lại trả đúng phiếu đó)
+  invoice             Invoice?
   branchId            Int
   branch              Branch               @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
@@ -671,6 +690,11 @@ model Reservation {
   status          ReservationStatus @default(PENDING)
   depositAmount   Int?
   depositPercent  Int?
+  /// Bản chất khoản cọc — quyết định cách hạch toán khi khách huỷ:
+  /// SECURITY = cọc bảo đảm thực hiện hợp đồng (Điều 328 BLDS): khách huỷ thì mất cọc, đó là
+  /// khoản phạt cọc chứ không phải giá dịch vụ ⇒ không xuất hoá đơn, không tính GTGT.
+  /// PREPAYMENT = trả trước tiền dịch vụ: là doanh thu nhận trước ⇒ phải xuất hoá đơn, tính GTGT.
+  depositKind     DepositKind       @default(SECURITY)
   createdById     Int?
   updatedById     Int?
   check_in_time   DateTime?
@@ -933,6 +957,55 @@ model Payment {
   @@index([branchId, paidAt])
   /// lần thu tiền thứ hai (phần còn lại sau cọc) trỏ về đơn của nó.
   @@index([orderId])
+}
+
+/// Phiếu tính tiền in cho khách.
+///
+/// KHÔNG phải hoá đơn điện tử có mã của cơ quan thuế: hoá đơn điện tử do nhà cung cấp dịch vụ
+/// hoá đơn phát hành theo NĐ 254/2026/NĐ-CP + TT 91/2026/TT-BTC. Phiếu này là chứng từ nội bộ
+/// đưa khách xem/sao lưu; nó KHÔNG thay thế nghĩa vụ xuất hoá đơn.
+model Invoice {
+  id                  Int      @id @default(autoincrement())
+  branchId            Int
+  /// 1 đơn = 1 phiếu. Cấp lại chỉ trả về phiếu cũ, không đẻ số mới cho cùng một đơn.
+  orderId             Int      @unique
+  /// số phiếu trong chi nhánh: `<MÃ CHI NHÁNH>-<NĂM>-<000123>` — cấp tuần tự, không tái sử dụng
+  code                String   @db.VarChar(40)
+  customerName        String   @db.VarChar(255)
+  customerPhone       String?  @db.VarChar(32)
+  subtotal            Decimal  @default(0) @db.Decimal(14, 2)
+  discountTotal       Decimal  @default(0) @db.Decimal(14, 2)
+  serviceChargeAmount Decimal  @default(0) @db.Decimal(14, 2)
+  taxRate             Decimal  @default(0) @db.Decimal(5, 2)
+  taxTotal            Decimal  @default(0) @db.Decimal(14, 2)
+  tipAmount           Decimal  @default(0) @db.Decimal(14, 2)
+  grandTotal          Decimal  @default(0) @db.Decimal(14, 2)
+  currency            String   @default("VND") @db.VarChar(3)
+  /// Đầu phiếu chụp lại tại thời điểm cấp (tên, địa chỉ, logo, SĐT, MST chi nhánh). Đổi thông
+  /// tin chi nhánh sau đó không làm sai phiếu đã in.
+  branchSnapshot      Json
+  /// Dòng hàng chụp lại tại thời điểm cấp (món, số lượng, đơn giá) — đơn sửa sau vẫn in đúng.
+  itemsSnapshot       Json
+  note                String?  @db.VarChar(255)
+  issuedAt            DateTime @default(now())
+  issuedById          Int?
+  branch              Branch   @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  order               Order    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  issuedBy            User?    @relation("InvoiceIssuedBy", fields: [issuedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([branchId, code])
+  @@index([branchId, issuedAt])
+}
+
+/// Bộ đếm số phiếu theo (chi nhánh, năm). Dùng upsert + increment trong transaction:
+/// đếm `count()` rồi +1 sẽ cấp trùng số khi hai quầy bấm cùng lúc.
+model InvoiceSequence {
+  branchId   Int
+  year       Int
+  lastNumber Int    @default(0)
+  branch     Branch @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([branchId, year])
 }
 
 model Message {
@@ -1329,6 +1402,12 @@ enum OrderType {
   RESERVATION
 }
 
+/// Bản chất khoản cọc của lượt đặt bàn (xem Reservation.depositKind)
+enum DepositKind {
+  SECURITY
+  PREPAYMENT
+}
+
 enum ReservationStatus {
   PENDING
   DEPOSITED
@@ -1508,6 +1587,10 @@ model ReconciliationItem {
 /// CHỈ GHI qua AuditLogService, CHỈ ĐỌC qua API — không có endpoint sửa/xoá.
 enum AuditAction {
   ORDER_CANCELLED
+  /// huỷ MỘT MÓN trong đơn đang mở (khác huỷ cả đơn): ghi món, số lượng, số tiền bị trừ
+  ORDER_ITEM_VOIDED
+  /// cấp phiếu tính tiền cho khách (ghi số phiếu, đơn, số tiền tại thời điểm cấp)
+  INVOICE_ISSUED
   ORDER_DISCOUNT_CHANGED
   ORDER_PRICE_CHANGED
   PRODUCT_PRICE_CHANGED
@@ -1540,6 +1623,7 @@ enum AuditAction {
 
 enum AuditEntityType {
   ORDER
+  INVOICE
   PRODUCT
   SKU
   PAYMENT
