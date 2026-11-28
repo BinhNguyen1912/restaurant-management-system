@@ -33,6 +33,9 @@ export const guestOrderItemSchema = z.object({
   productTranslations: z.any(),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /** huỷ món tại dòng: khách phải thấy món đã huỷ chứ không thấy nó biến mất khỏi đơn */
+  voidedAt: z.coerce.date().nullable().optional(),
+  voidReason: z.string().nullable().optional(),
 })
 
 export const guestOrderSchema = z.object({

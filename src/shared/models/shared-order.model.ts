@@ -51,6 +51,10 @@ export const OrderResSchema = OrderSchema.extend({
       quantity: z.number(),
       skuPrice: moneyOutputSchema,
       productTranslations: z.any().optional(),
+      /** huỷ món tại dòng (xem ProductSKUSnapshot.voidedAt) */
+      voidedAt: z.coerce.date().nullable().optional(),
+      voidedById: z.number().nullable().optional(),
+      voidReason: z.string().nullable().optional(),
       product: ProductSchema.extend({
         productSKUSnapshots: z.array(ProductSKUSnapshotSchema),
       }).nullable(),

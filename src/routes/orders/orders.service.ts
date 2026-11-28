@@ -68,6 +68,35 @@ export class OrdersService {
       throw error
     }
   }
+  /**
+   * Huỷ một món trong đơn. Kiểm chi nhánh như mọi đường GHI khác: biết `itemId` không được
+   * phép huỷ món của chi nhánh khác.
+   */
+  async voidItem({
+    orderId,
+    itemId,
+    reason,
+    voidedById,
+    actorRole,
+  }: {
+    orderId: number
+    itemId: number
+    reason: string
+    voidedById: number
+    actorRole?: string | null
+  }) {
+    const branchId = await resolveBranchScope(this.prismaService, { userId: voidedById, roleName: actorRole })
+    const { order } = await this.sharedOrdersRepo.voidOrderItem({
+      orderId,
+      itemId,
+      reason,
+      voidedById,
+      actorRole,
+      branchId,
+    })
+    return { order }
+  }
+
   async createOrderForGuest({
     guestId,
     orderItems,

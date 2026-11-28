@@ -103,6 +103,8 @@ export class ReportsRepo {
   async revenueByItem(gte: Date, lte: Date, branchId?: number) {
     const items = await this.prismaService.productSKUSnapshot.findMany({
       where: {
+        // Dòng đã huỷ món không phải doanh thu: tiền của nó đã bị trừ khỏi hoá đơn.
+        voidedAt: null,
         order: {
           is: {
             status: 'PAID',

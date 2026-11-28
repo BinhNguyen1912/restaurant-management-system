@@ -11,7 +11,7 @@ import {
 } from './reservation.model'
 import { SharedOrdersRepo } from '@/shared/shared-repository/shared-orders.repo'
 import { CreateNewOrderType } from '@/shared/models/shared-order.model'
-import { reservationStatus, reservationStatusType } from '@/shared/constants/reservation.constant'
+import { depositKind as depositKindConstant, reservationStatus, reservationStatusType } from '@/shared/constants/reservation.constant'
 import { VnPayService } from '@/shared/service/vnpay.service'
 import { Request } from 'express'
 import { ReservationType } from '@/shared/models/shared-reservation.model'
@@ -175,6 +175,7 @@ export class ReservationRepo {
       customerName,
       note,
       marketingConsent,
+      depositKind = depositKindConstant.SECURITY,
     } = body
 
     try {
@@ -216,6 +217,7 @@ export class ReservationRepo {
               guestCount,
               depositAmount: expectedDeposit,
               depositPercent,
+              depositKind,
               createdById: userId,
               userId,
               tableNodeId,
@@ -289,6 +291,7 @@ export class ReservationRepo {
             guestCount,
             depositAmount: null,
             depositPercent: null,
+            depositKind,
             createdById: userId,
             userId,
             tableNodeId,

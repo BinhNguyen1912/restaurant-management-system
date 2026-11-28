@@ -1,23 +1,16 @@
 import { z } from 'zod'
+import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '@/shared/service/audit-log.service'
 
 /**
  * Đọc nhật ký thao tác nhạy cảm (ticket #10). CHỈ ĐỌC — không có endpoint sửa/xoá:
  * nhật ký sửa được thì không còn là bằng chứng.
+ *
+ * Hai enum dưới đây suy ra từ danh sách trong `audit-log.service.ts`, không chép tay: schema này
+ * là schema TRẢ VỀ, nên một action ghi được vào DB mà thiếu ở đây là cả endpoint 500.
  */
-export const AuditActionSchema = z.enum([
-  'ORDER_CANCELLED',
-  'ORDER_DISCOUNT_CHANGED',
-  'ORDER_PRICE_CHANGED',
-  'PRODUCT_PRICE_CHANGED',
-  'PAYMENT_REFUNDED',
-  'ROLE_PERMISSIONS_CHANGED',
-  'ROLE_CREATED',
-  'ROLE_DELETED',
-  'USER_ACCESS_CHANGED',
-  'STOCK_RECEIVED',
-])
+export const AuditActionSchema = z.enum(AUDIT_ACTIONS)
 
-export const AuditEntityTypeSchema = z.enum(['ORDER', 'PRODUCT', 'SKU', 'PAYMENT', 'ROLE', 'USER', 'INGREDIENT'])
+export const AuditEntityTypeSchema = z.enum(AUDIT_ENTITY_TYPES)
 
 export const AuditLogQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),

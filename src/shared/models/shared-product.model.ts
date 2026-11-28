@@ -87,6 +87,10 @@ export const ProductSKUSnapshotSchema = z.object({
   productId: z.number().nullable(),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /** Huỷ món: dòng vẫn nằm trong đơn để đối soát nhưng không tính tiền */
+  voidedAt: z.coerce.date().nullable(),
+  voidedById: z.number().nullable(),
+  voidReason: z.string().nullable(),
 })
 
 export type VariantType = z.infer<typeof VariantSchema>

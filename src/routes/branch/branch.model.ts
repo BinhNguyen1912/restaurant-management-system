@@ -11,6 +11,12 @@ export const BranchSettingsSchema = z.object({
   id: z.number(),
   code: z.string(),
   name: z.string(),
+  /** địa chỉ in lên đầu phiếu tính tiền (rỗng = không in) */
+  address: z.string(),
+  /** logo in đầu phiếu tính tiền (URL ảnh; rỗng = phiếu chỉ in tên chi nhánh) */
+  logo: z.string().nullable(),
+  phone: z.string().nullable(),
+  taxCode: z.string().nullable(),
   isActive: z.boolean(),
   /** VAT (%) — 0 = không tính thuế */
   taxRate: moneyOutputSchema,
@@ -65,6 +71,10 @@ export const BranchBodySchema = z
       .transform((value) => value.toUpperCase().replace(/\s+/g, '_')),
     name: z.string().trim().min(2, 'Tên chi nhánh tối thiểu 2 ký tự').max(255),
     address: z.string().trim().max(500).optional(),
+    /** đầu phiếu tính tiền — không bắt buộc, để trống thì phiếu in thiếu dòng đó */
+    logo: z.string().trim().max(1000).nullable().optional(),
+    phone: z.string().trim().max(32).nullable().optional(),
+    taxCode: z.string().trim().max(20).nullable().optional(),
     timezone: z.string().trim().max(64).optional(),
     isActive: z.boolean().optional(),
   })

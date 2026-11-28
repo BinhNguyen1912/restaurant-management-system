@@ -11,6 +11,9 @@ import {
   UpdateOrderDTO,
   UpdateOrderResDTO,
   PayGuestOrdersDTO,
+  VoidOrderItemBodyDTO,
+  VoidOrderItemParamDTO,
+  VoidOrderItemResDTO,
 } from '@/routes/orders/orders.dtos'
 import { ZodSerializerDto } from 'nestjs-zod'
 import { OrderIdParamSchema } from '@/routes/orders/orders.model'
@@ -47,6 +50,28 @@ export class OrdersController {
       orderId: param.id,
       body,
       updatedById: userId,
+      actorRole: roleName,
+    })
+  }
+
+  /**
+   * Huỷ MỘT MÓN trong đơn đang mở. Khác `PUT /orders/:id` (huỷ cả đơn).
+   *
+   * POST (không phải DELETE): dòng món KHÔNG bị xoá, chỉ bị đánh dấu huỷ để đối soát.
+   */
+  @Post(':id/items/:itemId/void')
+  @ZodSerializerDto(VoidOrderItemResDTO)
+  async voidItem(
+    @Param() param: VoidOrderItemParamDTO,
+    @Body() body: VoidOrderItemBodyDTO,
+    @ActiveUser('userId') userId: number,
+    @ActiveRole('name') roleName: string,
+  ) {
+    return await this.ordersService.voidItem({
+      orderId: param.id,
+      itemId: param.itemId,
+      reason: body.reason,
+      voidedById: userId,
       actorRole: roleName,
     })
   }

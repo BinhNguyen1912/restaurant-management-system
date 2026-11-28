@@ -21,6 +21,12 @@ export const reservationBodySchema = ReservationSchema.pick({
    * mỗi lần khách đặt bàn.
    */
   marketingConsent: z.boolean().optional(),
+  /**
+   * Bản chất khoản cọc (xem depositKind trong reservation.constant.ts). Không gửi = `SECURITY`,
+   * tức cọc bảo đảm: khách bỏ đơn thì mất cọc, khoản đó là phạt cọc chứ không phải doanh thu.
+   * Chỉ chọn `PREPAYMENT` khi tiền cọc thực chất là trả trước tiền dịch vụ (phải xuất hoá đơn).
+   */
+  depositKind: z.enum(['SECURITY', 'PREPAYMENT']).optional(),
 })
   .extend({
     hasPreOrder: z.boolean(),
