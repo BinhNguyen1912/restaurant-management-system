@@ -85,6 +85,21 @@ export const OrderDetailSchema = z.object({
   ]),
   voucherSnapshotId: z.number().nullable(),
   type: z.enum([TypeToOrderStatus.ONLINE, TypeToOrderStatus.AT_TABLE, TypeToOrderStatus.RESERVATION]),
+  /**
+   * Tiền của đơn. Thiếu khối này thì `@ZodSerializerDto` CẮT SẠCH khỏi response (Prisma vẫn đọc
+   * đủ cột qua `include`), nên phiếu tính tiền in ra `NaN đ` vì `Number(undefined)` — đúng lỗi
+   * đã thấy trên trình duyệt thật. Các cột này NOT NULL kèm default trong schema nên khai báo
+   * dạng bắt buộc là an toàn.
+   */
+  subtotal: z.number(),
+  discountTotal: z.number(),
+  serviceChargeRate: z.number(),
+  serviceChargeAmount: z.number(),
+  taxRate: z.number(),
+  tipAmount: z.number(),
+  taxTotal: z.number(),
+  grandTotal: z.number(),
+  currency: z.string(),
   receiver: z.any().nullable(),
   deletedAt: z.date().nullable(),
   createdById: z.number().nullable(),
