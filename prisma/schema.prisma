@@ -1589,6 +1589,8 @@ enum AuditAction {
   ORDER_CANCELLED
   /// chuyển đơn sang bàn khác (khách đổi bàn): ghi bàn cũ → bàn mới, không động vào tiền
   ORDER_TABLE_TRANSFERRED
+  /// gộp đơn (hai bàn trả một lần): ghi đơn nguồn → đơn đích và tổng tiền trước/sau
+  ORDER_MERGED
   /// huỷ MỘT MÓN trong đơn đang mở (khác huỷ cả đơn): ghi món, số lượng, số tiền bị trừ
   ORDER_ITEM_VOIDED
   /// cấp phiếu tính tiền cho khách (ghi số phiếu, đơn, số tiền tại thời điểm cấp)

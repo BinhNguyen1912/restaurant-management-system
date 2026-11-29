@@ -16,6 +16,8 @@ import {
   VoidOrderItemResDTO,
   TransferOrderTableBodyDTO,
   TransferOrderTableResDTO,
+  MergeOrdersBodyDTO,
+  MergeOrdersResDTO,
 } from '@/routes/orders/orders.dtos'
 import { ZodSerializerDto } from 'nestjs-zod'
 import { OrderIdParamSchema } from '@/routes/orders/orders.model'
@@ -93,6 +95,26 @@ export class OrdersController {
     @ActiveRole('name') roleName: string,
   ) {
     return await this.ordersService.transferTable({
+      orderId: param.id,
+      body,
+      updatedById: userId,
+      actorRole: roleName,
+    })
+  }
+
+  /**
+   * Gộp đơn: đơn `:id` bị huỷ, món dồn sang đơn trong body. POST vì là thao tác nghiệp vụ có
+   * nhật ký, không phải "đặt lại trạng thái" của tài nguyên.
+   */
+  @Post(':id/merge-into')
+  @ZodSerializerDto(MergeOrdersResDTO)
+  async mergeOrders(
+    @Param() param: OrderIdParamDTO,
+    @Body() body: MergeOrdersBodyDTO,
+    @ActiveUser('userId') userId: number,
+    @ActiveRole('name') roleName: string,
+  ) {
+    return await this.ordersService.mergeOrders({
       orderId: param.id,
       body,
       updatedById: userId,

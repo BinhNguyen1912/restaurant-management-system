@@ -3,7 +3,7 @@ import { BadRequestException, Injectable } from '@nestjs/common'
 
 import { OrdersRepo } from '@/routes/orders/orders.repo'
 import { OrderNotFoundException } from '@/routes/orders/orders.error'
-import { OrderQueryType, TransferOrderTableBodyType } from '@/routes/orders/orders.model'
+import { MergeOrdersBodyType, OrderQueryType, TransferOrderTableBodyType } from '@/routes/orders/orders.model'
 import { CreateNewOrderType, UpdateOrderType } from '@/shared/models/shared-order.model'
 import { SharedOrdersRepo } from '@/shared/shared-repository/shared-orders.repo'
 import { PrismaService } from '@/shared/service/prisma.service'
@@ -116,6 +116,33 @@ export class OrdersService {
     return await this.sharedOrdersRepo.transferTable({
       orderId,
       tableNodeId: body.tableNodeId,
+      reason: body.reason,
+      updatedById,
+      actorRole,
+      branchId,
+    })
+  }
+
+  /**
+   * Gộp đơn (đơn `:id` bị huỷ, món dồn sang `targetOrderId`). Kiểm chi nhánh trên CẢ HAI đơn:
+   * biết `orderId` không được phép gộp đơn của chi nhánh khác vào đơn của mình — làm vậy là
+   * chuyển doanh thu giữa hai chi nhánh.
+   */
+  async mergeOrders({
+    orderId,
+    body,
+    updatedById,
+    actorRole,
+  }: {
+    orderId: number
+    body: MergeOrdersBodyType
+    updatedById: number
+    actorRole?: string | null
+  }) {
+    const branchId = await resolveBranchScope(this.prismaService, { userId: updatedById, roleName: actorRole })
+    return await this.sharedOrdersRepo.mergeOrders({
+      sourceOrderId: orderId,
+      targetOrderId: body.targetOrderId,
       reason: body.reason,
       updatedById,
       actorRole,

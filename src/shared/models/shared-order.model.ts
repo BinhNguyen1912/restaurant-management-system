@@ -130,6 +130,23 @@ export const TransferOrderTableResSchema = z.object({
   socketId: z.string(),
 })
 export type TransferOrderTableResType = z.infer<typeof TransferOrderTableResSchema>
+
+/**
+ * Kết quả gộp đơn.
+ *
+ * `grandTotal` là tổng MỚI của đơn sống sót — không có nó thì thu ngân phải mở lại đơn để
+ * biết khách trả bao nhiêu, dễ thu theo con số đã in trên phiếu cũ. `sourceTableReleased`
+ * cùng nghĩa với bên chuyển bàn: bàn của đơn bị gộp đã trống hay còn khách.
+ */
+export const MergeOrdersResSchema = z.object({
+  sourceOrderId: z.number(),
+  targetOrderId: z.number(),
+  /** số DÒNG MÓN còn sống đã dồn sang đơn đích (dòng đã huỷ món ở lại đơn nguồn) */
+  movedLines: z.number(),
+  grandTotal: z.string(),
+  sourceTableReleased: z.boolean(),
+})
+export type MergeOrdersResType = z.infer<typeof MergeOrdersResSchema>
 export type OrderType = z.infer<typeof OrderSchema>
 export type OrderResType = z.infer<typeof OrderResSchema>
 // export type GuestCreateNewOrder = z.infer<typeof GuestCreateNewOrderSchema>

@@ -143,6 +143,18 @@ export const TransferOrderTableBodySchema = z.object({
 })
 
 /**
+ * Gộp đơn: đơn ở `:id` bị HUỶ và món dồn sang `targetOrderId`.
+ *
+ * Không có trường tiền nào trong body: gộp đơn không phải cách sửa hoá đơn — tiền của đơn
+ * đích luôn được tính lại từ món. Chỉ `targetOrderId` và lý do.
+ */
+export const MergeOrdersBodySchema = z.object({
+  targetOrderId: z.number().int().positive('Đơn nhận món không hợp lệ'),
+  /** Lý do (không bắt buộc): "hai bàn nhập chung" — ghi vào nhật ký để đối soát */
+  reason: z.string().trim().max(255).optional(),
+})
+
+/**
  * Kết quả huỷ một món: đơn SAU khi tính lại tiền.
  *
  * Không dùng `OrderDetailSchema`: include của đường ghi không có `payment`/`createdBy`, và trả về
@@ -198,4 +210,5 @@ export type PayGuestOrdersType = z.infer<typeof PayGuestOrdersSchema>
 export type VoidOrderItemParamType = z.infer<typeof VoidOrderItemParamSchema>
 export type VoidOrderItemBodyType = z.infer<typeof VoidOrderItemBodySchema>
 export type TransferOrderTableBodyType = z.infer<typeof TransferOrderTableBodySchema>
+export type MergeOrdersBodyType = z.infer<typeof MergeOrdersBodySchema>
 export type VoidOrderItemResType = z.infer<typeof VoidOrderItemResSchema>
