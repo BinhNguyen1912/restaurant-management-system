@@ -97,8 +97,14 @@ export const UpdateOrderSchema = z.object({
     OrderStatus.READY,
     OrderStatus.CANCELLED,
   ]),
-  quantity: z.number(),
-  skuId: z.number(),
+  /**
+   * Số lượng của MỘT dòng. Tuỳ chọn vì cùng DTO phục vụ cả **huỷ đơn**: bắt buộc gửi kèm thì
+   * `PUT` chỉ-đổi-trạng-thái không tồn tại, và đường huỷ đơn đã thu (⇒ hoàn tiền, sinh bút toán
+   * đảo) không ai gọi tới được. Gửi `quantity` mà thiếu `skuId` thì service chặn
+   * (`Error.SkuRequiredWhenChangingQuantity`).
+   */
+  quantity: z.number().optional(),
+  skuId: z.number().optional(),
   /**
    * Lý do — BẮT BUỘC khi huỷ đơn (kiểm ở service, để câu lỗi rõ ràng).
    * Ghi vào audit log để giải trình khi đối soát lệch (ticket #10).

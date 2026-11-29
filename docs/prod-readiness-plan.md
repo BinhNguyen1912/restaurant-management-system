@@ -101,6 +101,11 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | 45 | **Rào append-only ở DB có thật, nhưng đường dọn test đi xuyên qua nó — và đi xuyên thất bại trong im lặng**: trigger từ migration `20261127000000` chặn UPDATE/DELETE trên `LedgerEntry`/`LedgerLine`/`AuditLog`, còn `finance.e2e-spec` vẫn xoá thẳng bằng `deleteMany`; `attempt()` chỉ `console.warn` nên **11 chỗ dọn dẹp hỏng mỗi lượt chạy** và DB dùng chung tích bút toán + nhật ký (bảng cân sổ toàn cục đỏ dần: 2 bút toán nháp lệch còn lại từ chính các lần chạy trước). Nay `test/helpers/purge-append-only.ts` mở cờ `app.allow_ledger_delete` **trong đúng transaction** (`SET LOCAL` chỉ có tác dụng trên connection đang mở, mà Prisma dùng pool) và 11 chỗ đó đi qua helper. Kèm theo: `ledger_entry_guard` khoá luôn **nội dung** bút toán (chi nhánh, `refType`/`refId`, khoá idempotency, `requestHash`, `currency`, `occurredAt`, `reversalOfId`) — trước đó một bút toán DRAFT vẫn sửa được `refId` rồi POSTED, tức bút toán của sự kiện này có thể trỏ sang đơn khác mà vẫn "hợp lệ" ở tầng DB | `test/helpers/purge-append-only.ts`, `test/finance.e2e-spec.ts`, migration `20261129150000_ledger_entry_content_lock` | `test/ledger-append-only.e2e-spec.ts` (6 ca: POSTED không sửa/xoá được cả bút toán lẫn dòng, DRAFT không đổi nội dung rồi POSTED, thu tiền thật vẫn qua rào, `AuditLog` không sửa được, cờ chỉ mở trong transaction tự nguyện) + `finance.e2e-spec` sạch cảnh báo dọn dẹp |
 | 46 | **`PrismaService` không trả connection khi app đóng**: thiếu `onModuleDestroy` nên `app.close()` chỉ đóng HTTP server, pool Prisma (mặc định `số_core × 2 + 1`, máy 8 core = 17) nằm lại tới khi tiến trình chết. Chạy e2e tuần tự — đúng cách CI chạy (`--runInBand`) — thì 19 suite × 17 connection vượt `max_connections` = 100 và cả lượt chạy chết với "too many clients already", một lỗi không nói gì về code đang sai ở đâu (nó giết cả `order-detail-money` lẫn `customer-anonymize` khi vừa thêm 2 spec) | `src/shared/service/prisma.service.ts` | e2e tuần tự 19 suite / 188 test xanh liên tục sau khi sửa; trước đó tái hiện được bằng 2 suite đỏ vì hết connection |
 
+| 47 | **Hoàn tiền khi huỷ đơn đã thu: không có đường gọi tới được, và đơn có cọc thì đảo sổ hỏng trong im lặng.** Ba lỗi chồng lên nhau: (1) `UpdateOrderSchema` bắt buộc `skuId`+`quantity`, mà gửi `quantity` trên đơn đã thu thì chặn ở `Error.OrderAlreadyPaidCannotChangeMoney` (guard so theo *sự có mặt* của `quantity`, không so số) ⇒ API **không có** cách nào huỷ một đơn đã thu, tức nhánh hoàn tiền là code chết; FE cũng ẩn nút huỷ khi `paid`; (2) `refundPaidOrder` tìm bút toán theo `Order.paymentId`, nhưng đơn có cọc thu phần còn lại bằng **Payment mới** (`collected`) và bút toán mang `refId` của payment đó ⇒ không tìm ra, `if (original)` bỏ qua, **doanh thu của đơn đã huỷ ở lại sổ** mà không lỗi nào nổi lên (sổ vẫn "cân"); (3) cùng lúc đó nó đánh `Payment` cọc là `REFUNDED` dù tiền cọc chưa về tay khách. Nay `quantity`/`skuId` tuỳ chọn, và **huỷ đơn thì bỏ qua sửa món** (`quantityChanged = … && !cancelled`) — huỷ là đơn chết, mọi con số đã chốt và được đảo bằng bút toán, nên không phụ thuộc việc client gửi `skuId` nào; bút toán đảo tìm theo **đơn** (`LedgerLine.orderId`, fallback `refId` cho dữ liệu cũ) nên đảo được **mọi** lần thu; chỉ `Payment` thực sự được trả tiền mới thành `REFUNDED` (cọc giữ `SUCCESS` vì bút toán đảo trả nó về `DEPOSIT_LIABILITY` — tiền còn nợ khách, trả cọc là thao tác riêng); mỗi bút toán gốc có đúng một bút toán đảo (`refund:entry:<id>` + `reversalOfId UNIQUE`) | `shared-orders.repo.ts`, `src/shared/models/shared-order.model.ts` | `test/refund-reversal.e2e-spec.ts` (3 ca: huỷ đơn đã thu → đảo bù **từng dòng** ngược chiều, doanh thu và tiền mặt của đơn về 0, `Payment` `REFUNDED`, audit có lý do, `Σ Nợ = Σ Có` = 0; huỷ lần hai không sinh bút toán đảo thứ hai; đơn có cọc — hình dạng thật của `orders.repo` khi `settled > 0`) |
+| 48 | **Dọn dữ liệu test lại đẻ ra "bút toán lệch"**: khi viết test cho #47, teardown xoá **dòng** sổ trước rồi mới xoá **bút toán**, nên bút toán không khớp điều kiện bị bỏ lại với **0 dòng** — vừa là rác vĩnh viễn (append-only, không xoá được bằng tay), vừa làm bảng cân sổ toàn cục đỏ dần (17 → 21 sau hai lượt). Nay gom `entryIds` **trước** khi xoá bất cứ thứ gì, và giới hạn `refType` khi gom (`refId` chỉ là số, trùng nhau giữa các loại sự kiện là bình thường — gom rộng là xoá nhầm bút toán thật). Đã dọn 25 bút toán rỗng + 6 payment rác còn lại từ các lượt chạy nháp | `test/refund-reversal.e2e-spec.ts` | e2e tuần tự 20 suite / 191 test xanh, `unbalancedEntries` = 0 sau mỗi lượt |
+
+| 49 | **FE: đường huỷ đơn là code chết, và sau khi BE sửa thì nó nói dối về tiền.** `setCancelRequest` được gọi nhưng **không hộp thoại nào render `cancelRequest`** (`confirmCancel` không nằm trong JSX) ⇒ chọn "Từ chối" ở cột trạng thái không có gì xảy ra; đây chính là lý do nhánh hoàn tiền của BE chưa từng được gọi tới. Kèm hai lỗi cùng họ: `PaymentStatus` của FE thiếu `REFUNDED`/`PARTIALLY_REFUNDED` nên `GET /orders` trả trạng thái lạ là zod chặn **cả danh sách đơn** ngay lần hoàn tiền đầu tiên; và `changeStatus` nuốt lỗi BE nên nơi gọi báo "Đã huỷ đơn và hoàn tiền" kể cả khi request 400. Nay có hộp thoại thật (lý do bắt buộc, cảnh báo **"Đơn đã thu tiền — huỷ sẽ hoàn tiền cho khách"** kèm `Số tiền hoàn`), `changeStatus` trả `boolean` và chỉ báo thành công khi BE nhận, danh sách đơn được tải lại sau khi huỷ | FE `order-table.tsx`, `constants/type.ts`, `ValidationSchemas/{payment,guest}.schema.ts` | Chrome thật (`playwright-core`, dùng Chrome của máy): đơn 33.600 đ đã thu → chọn "Từ chối" → hộp thoại hiện cảnh báo + "Số tiền hoàn: 33.600 ₫" → nhập lý do → "Huỷ và hoàn tiền" → toast xanh, **0 response ≥ 400**; DB: đơn `CANCELLED`, payment `REFUNDED` 33.600/33.600, `REFUND` đảo `ORDER_PAID_CASH` (memo = lý do gõ trên màn hình), `REVERSAL` đảo giá vốn, doanh thu + tiền mặt của đơn = 0, audit `PAYMENT_REFUNDED`. Ảnh: `.scratch/ui-cancel-dialog.png`, `.scratch/ui-cancel-done.png`. FE `tsc` · `next build` |
+
 ### 0.2 Còn lại, xếp theo mức chặn production
 
 | # | Lỗi | Mức | Module xử lý |
@@ -317,7 +322,15 @@ nhánh xanh; `AuditLog` có bản ghi cho mọi thao tác quyền/nhân sự.
 
 **Lỗi phải đóng**
 
-1. **Huỷ/hoàn tiền không đảo sổ** — thêm luồng duy nhất:
+1. **ĐÃ ĐÓNG (§0.1 #47) — Huỷ/hoàn tiền không đảo sổ**: code đảo sổ có từ trước nhưng **không có
+   đường nào gọi tới được**, nên thực tế bằng không — DTO huỷ đơn bắt buộc gửi `quantity`, mà gửi
+   `quantity` trên đơn đã thu thì bị `Error.OrderAlreadyPaidCannotChangeMoney` chặn (FE thì ẩn luôn
+   nút huỷ khi đơn đã trả tiền). Thêm vào đó, bút toán được tìm theo `Order.paymentId` nên đơn có
+   cọc **không tìm ra bút toán nào** và bỏ qua trong im lặng. Nay: `PUT /orders/:id` cho phép
+   chỉ-đổi-trạng-thái, "đổi số lượng" chỉ tính khi số thật sự khác dòng đang sống, và bút toán đảo
+   được tìm theo **đơn** (`LedgerLine.orderId`) nên đảo được cả đơn thu nhiều lần. Snippet dưới đây
+   là bản đặc tả gốc; bản chạy thật key theo **bút toán gốc** (`refund:entry:<id>`) để mỗi bút toán
+   thu tiền có đúng một bút toán đảo:
 
 ```ts
 // refundOrder(orderId, amount, reason, actor) — chạy trong $transaction với đổi trạng thái
@@ -341,7 +354,13 @@ await tx.payment.update({ where: { id: payment.id }, data: { status: 'REFUNDED',
 ```
 
 Bất biến kiểm bằng test: `Σ Nợ = Σ Có` toàn sổ không đổi sau hoàn tiền; doanh thu ngày = 0 nếu
-hoàn 100%; huỷ 2 lần chỉ sinh 1 bút toán đảo (`idempotencyKey` + `reversalOfId UNIQUE`).
+hoàn 100%; huỷ 2 lần chỉ sinh 1 bút toán đảo (`idempotencyKey` + `reversalOfId UNIQUE`). → đã có
+trong `test/refund-reversal.e2e-spec.ts` (3 ca, gồm ca đơn có cọc).
+
+**Quyết định (cần biết trước khi làm báo cáo tài chính)**: hoàn tiền ở đây là **hoàn toàn phần**.
+Hoàn một phần (`PARTIALLY_REFUNDED` + `refundedAmount < amount`) chưa có luồng: nó cần một bút toán
+đảo một phần, cộng câu trả lời cho "hoàn một phần thì ai chịu phí/thuế" — việc nghiệp vụ, không tự
+chọn.
 
 2. **ĐÃ ĐÓNG (§0.1 #42) — VAT trích sai nguồn khi giá đã gồm thuế + có phí phục vụ**: tách
    `goodsNet` và `serviceNet` để `REVENUE_FOOD` và `SERVICE_CHARGE` mỗi bên chịu VAT của chính nó.
