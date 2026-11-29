@@ -12,25 +12,24 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 
 ## Trạng thái phát hành
 
-Đợt 27 + 1 lỗi dưới đây đã lên `main` qua 2 PR (bấm vào là ra đúng trang):
+Đã lên `main` qua ba đợt (bấm vào là ra đúng trang):
 
-| Hạng mục | Liên kết |
-|---|---|
-| PR backend (đã merge) | [#56](https://github.com/BinhNguyen1912/restaurant-management-system/pull/56) |
-| PR frontend (đã merge) | [#47](https://github.com/BinhNguyen1912/restaurant-management-system-FE/pull/47) |
-| Merge commit BE trên `main` | [`d117dcb`](https://github.com/BinhNguyen1912/restaurant-management-system/commit/d117dcb8efa80cf75e7e026322b79adfb549531b) |
-| Merge commit FE trên `main` | [`cc0c490`](https://github.com/BinhNguyen1912/restaurant-management-system-FE/commit/cc0c490477a6f46873f1f1532483d8f7863976be) |
-| CI chạy trên `main` (BE) | [run 46128382043](https://github.com/BinhNguyen1912/restaurant-management-system/actions/runs/46128382043) |
-| CI chạy trên `main` (FE) | [run 46128389519](https://github.com/BinhNguyen1912/restaurant-management-system-FE/actions/runs/46128389519) |
-| Nhánh review (giữ lại để đối chiếu diff) | [BE](https://github.com/BinhNguyen1912/restaurant-management-system/tree/review/prod-readiness) · [FE](https://github.com/BinhNguyen1912/restaurant-management-system-FE/tree/review/prod-readiness) |
-| Bản sửa đối soát ghép theo chi nhánh (§0.1 #28) | [`reconciliation-check.ts`](https://github.com/BinhNguyen1912/restaurant-management-system/blob/main/src/routes/reconciliation/reconciliation-check.ts) · [`reconciliation.service.ts`](https://github.com/BinhNguyen1912/restaurant-management-system/blob/main/src/routes/reconciliation/reconciliation.service.ts) |
+| Đợt | PR BE | PR FE | Merge commit BE · FE | CI trên `main` |
+|---|---|---|---|---|
+| 27 lỗi + đối soát theo chi nhánh (§0.1 #1–#28) | [#56](https://github.com/BinhNguyen1912/restaurant-management-system/pull/56) | [#47](https://github.com/BinhNguyen1912/restaurant-management-system-FE/pull/47) | [`d117dcb`](https://github.com/BinhNguyen1912/restaurant-management-system/commit/d117dcb8efa80cf75e7e026322b79adfb549531b) · [`cc0c490`](https://github.com/BinhNguyen1912/restaurant-management-system-FE/commit/cc0c490477a6f46873f1f1532483d8f7863976be) | [BE 46128382043](https://github.com/BinhNguyen1912/restaurant-management-system/actions/runs/46128382043) · [FE 46128389519](https://github.com/BinhNguyen1912/restaurant-management-system-FE/actions/runs/46128389519) |
+| Bắt buộc 2FA, step-up, dọn nhật ký (§0.1 #29–#31) | [#72](https://github.com/BinhNguyen1912/restaurant-management-system/pull/72) · [#73](https://github.com/BinhNguyen1912/restaurant-management-system/pull/73) | [#52](https://github.com/BinhNguyen1912/restaurant-management-system-FE/pull/52) | [`ddd1fd3`](https://github.com/BinhNguyen1912/restaurant-management-system/commit/ddd1fd3) · [`cc79b07`](https://github.com/BinhNguyen1912/restaurant-management-system-FE/commit/cc79b07) | [BE 46162920196](https://github.com/BinhNguyen1912/restaurant-management-system/actions/runs/46162920196) · [FE 46142497358](https://github.com/BinhNguyen1912/restaurant-management-system-FE/actions/runs/46142497358) |
+| Huỷ một món, cọc bảo đảm/đặt trước, phiếu tính tiền (§0.1 #32–#34) | [#74](https://github.com/BinhNguyen1912/restaurant-management-system/pull/74) | [#53](https://github.com/BinhNguyen1912/restaurant-management-system-FE/pull/53) | [`7f99a11`](https://github.com/BinhNguyen1912/restaurant-management-system/commit/7f99a11) · [`3d0cd3b`](https://github.com/BinhNguyen1912/restaurant-management-system-FE/commit/3d0cd3b) | [BE 46202730598](https://github.com/BinhNguyen1912/restaurant-management-system/actions/runs/46202730598) · [FE 46202749782](https://github.com/BinhNguyen1912/restaurant-management-system-FE/actions/runs/46202749782) |
 
-Hai PR **phải đi cùng nhau**: `pay all` đổi `GET → POST` ở BE, FE gọi đúng method mới. Merge lệch
-nhau giữa hai repo sẽ làm nút thu tiền ở FE gọi sai.
+- Nhánh review (giữ lại để đối chiếu diff): [BE](https://github.com/BinhNguyen1912/restaurant-management-system/tree/review/prod-readiness) · [FE](https://github.com/BinhNguyen1912/restaurant-management-system-FE/tree/review/prod-readiness)
+- Bản sửa đối soát ghép theo chi nhánh (§0.1 #28): [`reconciliation-check.ts`](https://github.com/BinhNguyen1912/restaurant-management-system/blob/main/src/routes/reconciliation/reconciliation-check.ts) · [`reconciliation.service.ts`](https://github.com/BinhNguyen1912/restaurant-management-system/blob/main/src/routes/reconciliation/reconciliation.service.ts)
+- BE và FE của **cùng một đợt phải đi cùng nhau**: `pay all` đổi `GET → POST` ở đợt 1, `/invoices`
+  chỉ tồn tại từ đợt 3. Merge lệch nhau giữa hai repo là chỗ hay sinh lỗi gọi sai endpoint.
 
-> Đợt này vào `main` **không có review độc lập** (chỉ có CI xanh: typecheck, unit, `next build`,
-> và E2E trên Postgres/Redis dựng mới). Các chỗ nên có người đọc lại diff: bút toán đảo khi huỷ đơn,
-> quyết toán cọc, ghép bút toán theo chi nhánh, và mức cọc do BE chốt (§0.2).
+> Cả ba đợt vào `main` **không có review độc lập** (chỉ có CI xanh: typecheck, unit, `next build`,
+> và E2E trên Postgres/Redis dựng mới). Chỗ nên có người đọc lại diff: bút toán đảo khi huỷ đơn,
+> quyết toán cọc, ghép bút toán theo chi nhánh, mức cọc do BE chốt (§0.2), và nay thêm hai đường
+> cùng ghi lại tiền của một đơn — `voidOrderItem` (đợt 3) và `redeemPoints` (đợt 1: tính lại
+> `subtotal` từ dòng món, đã sửa để bỏ dòng đã huỷ).
 
 ---
 
@@ -46,8 +45,10 @@ nhau giữa hai repo sẽ làm nút thu tiền ở FE gọi sai.
 | Unit test BE | **279 passed / 42 suite** |
 | E2E BE | 4 suite (`finance`, `inventory`, `stock-receipt`, `table-open`) — **52/52**, chạy lại sau mỗi đợt sửa auth (3 lần liên tiếp trên DB dựng lại từ đầu ở đợt trước); CI cũng xanh trên Postgres+Redis mới |
 | `npm audit --omit=dev` | BE: 35 lỗ hổng (1 critical) · FE: 18 (1 critical) |
-| Lỗi chặn production đã **sửa** | 31 (danh sách §0.1) |
+| Lỗi chặn production đã **sửa** | 34 (danh sách §0.1) |
 | Lỗi chặn production **còn lại** | 2 nhóm — 1 BLOCKER + 1 HIGH (danh sách §0.2) |
+
+> Số trong bảng trên là mốc **lúc lập kế hoạch**. Số đo lại mới nhất: §0.3.
 
 ### 0.1 Đã sửa (có test chứng minh)
 
@@ -84,12 +85,15 @@ nhau giữa hai repo sẽ làm nút thu tiền ở FE gọi sai.
 | 29 | Mức cọc reservation do **client** quyết: `depositAmount` nằm trong body tạo reservation nên con số đó đi vào `Payment.amount`, số VNPay thu và bút toán quyết toán cọc | `src/routes/reservation/reservation.model.ts` (bỏ `depositAmount` khỏi `reservationBodySchema`), `reservation.repo.ts`, `src/shared/service/deposit-policy.ts` | `reservation-deposit-input.spec.ts`, `deposit-policy.spec.ts` |
 | 30 | `/auth/login` không đếm lần sai ⇒ dò mật khẩu không giới hạn; chỉ có throttler 40 request/phút/IP vừa chặn nhầm nhiều chi nhánh dùng chung một IP văn phòng, vừa không chặn được kẻ đổi IP | `prisma/migrations/20261128020000_login_lockout`, `src/routes/auth/login-lockout.ts`, `auth.service.ts`, `auth.repo.ts`, `auth.error.ts`, `audit-log.service.ts` | `login-lockout.spec.ts`, `auth.service.lockout.spec.ts` |
 | 31 | OTP: mã lưu **plaintext**, không đếm lượt nhập sai, mã cũ vẫn sống sau khi phát mã mới (mỗi mã là dòng vô danh nên không có chỗ gắn bộ đếm); `createVerificationCode` còn nuốt lỗi vì `try { return promise } catch` thiếu `await` ⇒ trả `undefined` mà không ném | `prisma/migrations/20261128030000_otp_hash_and_attempts`, `src/routes/auth/otp-policy.ts`, `auth.service.ts`, `auth.repo.ts`, `auth.model.ts`, `auth.error.ts` | `otp-policy.spec.ts` (10 ca), `auth.service.otp.spec.ts` (10 ca) |
+| 32 | Không huỷ được **một món**, chỉ huỷ được cả đơn ⇒ "khách trả lại 1 đĩa" phải huỷ cả bill. Nay dòng bị huỷ **giữ nguyên** với `voidedAt/voidedById/voidReason` (không xoá, không trừ số lượng) để đối soát, hoàn kho đúng phần nguyên liệu của món đó, và mọi chỗ tính tiền lọc `voidedAt: null`. Kèm ba chỗ khác vẫn cộng tiền dòng đã huỷ: `redeemPoints` tính lại `subtotal` từ dòng món ⇒ **thu thừa** đúng phần vừa trả khách; `reports.revenueByItem`; `cogs.postOrderCogs` (giá vốn của món đã hoàn kho) | `shared-orders.repo.ts`, `orders.service.ts`, `customer.repo/service.ts`, `reports.repo.ts`, `cogs.service.ts`, `prisma/migrations/20261128140000_order_item_void_deposit_kind_invoice` | `invoice-void-item.e2e-spec.ts` (2 ca — đã chứng minh **đỏ** trên mã cũ: `subtotal` nhảy về 90.000) |
+| 33 | Cấp **phiếu tính tiền** (không phải hoá đơn điện tử): số phiếu `{mã chi nhánh}-{năm}-{000001}` cấp một lần cho mỗi đơn, header lấy từ chi nhánh (logo/tên/địa chỉ/ĐT/MST), FE in + tải HTML. Kèm hai lỗi hiển thị: cờ huỷ món bị Zod **cắt** ở response schema nên FE và trang khách không bao giờ thấy, và trang khách tự xem đơn vẫn cộng món đã huỷ vào tổng tiền | `src/routes/invoice/*`, `orders.model.ts`, `guest.model.ts`, `prisma/migrations/20261128141000_audit_order_item_void_invoice`, FE `order-list.tsx`, `order-statics.tsx`, `order-invoice-dialog.tsx`, `receipt-html.ts` | `item-void-schema.spec.ts` + e2e; nội dung tờ phiếu chạy thật 10/10 (thoát ký tự, giờ VN, VAT, tổng) |
+| 34 | `/audit-logs` trả **500**: `AuditLogResSchema.action` là enum zod **đóng** nhưng được chép tay song song với union TS ở `audit-log.service.ts`; hai danh sách lệch nhau **8 action đã có trong DB** (`POINTS_REDEEMED`, `CONSENT_RECORDED`, `CUSTOMER_ANONYMIZED`, `CUSTOMER_NOTE_UPDATED`, `TWO_FACTOR_ENABLED/DISABLED/RESET`, `LOGIN_LOCKED`) ⇒ chỉ một dòng như vậy là cả endpoint ném lỗi serialize, đúng lúc cần xem ai đã huỷ món. Nay `AUDIT_ACTIONS`/`AUDIT_ENTITY_TYPES` là nguồn duy nhất, model suy ra bằng `z.enum(...)` | `audit-log.service.ts`, `audit-log.model.ts`, FE `audit-log.schema.ts`, `audit-log-table.tsx` | `invoice-void-item.e2e-spec.ts` (`GET /audit-logs` — đỏ trước, xanh sau) |
 
 ### 0.2 Còn lại, xếp theo mức chặn production
 
 | # | Lỗi | Mức | Module xử lý |
 |---|---|---|---|
-| 1 | Không có hoá đơn (điện tử), không có MST/tên pháp nhân; VAT 1 mức cho toàn chi nhánh thay vì theo món | BLOCKER (pháp lý) — schema + tích hợp nhà cung cấp | M10 |
+| 1 | **Hoá đơn điện tử** vẫn chưa có: chưa có MST/tên pháp nhân trên chứng từ, chưa tích hợp nhà cung cấp, VAT một mức cho toàn chi nhánh thay vì theo món. Phiếu tính tiền (đợt 3, §0.1 #33) **không thay thế** hoá đơn — nó là phiếu thanh toán nội bộ theo mẫu của nhà hàng, không có mã của cơ quan thuế. Nếu đợt này phải xuất hoá đơn cho khách doanh nghiệp thì đây vẫn là BLOCKER | BLOCKER (pháp lý) — schema + tích hợp nhà cung cấp | M10 |
 | 2 | Media chứng từ lưu ra nước ngoài; **bắt buộc** bật 2FA cho ADMIN/KE_TOAN (rào chắn `enrolmentRequired` + hai lệnh vận hành đã xong — M9 mục 5; còn màn hình enrolment ở FE và **quyết định bật** `TWO_FACTOR_ENFORCEMENT`); PII & consent (M9 mục 2/3 đã xong; refresh token — mục 23; khoá đăng nhập tạm — mục 30; OTP — mục 31; dọn nhật ký đã có cơ chế `logs:prune` **và đã đặt lịch** — M9 mục 2, còn con số §3 phải được ký) | HIGH (pháp lý) | M1, M9 |
 
 **Cọc reservation — đã làm (mục 24–27), mức cọc do BE chốt đã xong (mục 29).** Quyết định schema đã phác
@@ -152,6 +156,21 @@ Ba điều chỉnh so với bản phác, ghi lại để khỏi bàn lại:
 
 Ngoài ra: backup không offsite, không metric/alert, chưa tag image để rollback, cron không khoá
 phân tán (M12); `npm audit` 35/18 lỗ hổng (M13). Tất cả nằm trong các module dưới đây.
+
+---
+
+### 0.3 Đo lại (29/11/2026, sau đợt huỷ món + phiếu tính tiền)
+
+| Hạng mục | Kết quả | Cách đo |
+|---|---|---|
+| Unit test BE | **423 passed / 57 suite** | `npm run test` |
+| E2E BE | **142 passed / 13 suite** trên Postgres + Redis thật | `npm run test:e2e` |
+| `tsc --noEmit` BE · `eslint "src/**/*.ts"` | PASS · PASS (0 lỗi) | |
+| `tsc --noEmit` FE · `next build` | PASS · PASS | |
+| Migration trên DB trắng | `prisma migrate deploy` áp hết migration, không cần reset | DB mới tinh |
+| `npm audit --omit=dev` | BE 34 (0 critical · 21 high) · FE 18 (**1 critical** · 14 high) | |
+| `next 14.2.30` — 3 advisory RCE của Image Optimization | **Đã có biện pháp bù**, không nâng cấp vội: `next.config.mjs` chỉ bật `webp` (không avif), không đặt `dangerouslyAllowSVG`; advisory RCE thứ ba chỉ áp dụng khi chạy server **Windows**, còn image deploy là `node:20-bookworm-slim` (Linux). Bản vá đầy đủ là next ≥ 15.5.28, kéo theo React 19 — việc riêng, không gộp vào đợt tính năng | `next.config.mjs`, `Dockerfile` |
+| `npm run lint` BE | **HỎNG có sẵn**: 13 lỗi parse của `test/**` (tsconfig của eslint không gom thư mục test — đúng bằng 13 file e2e). Cổng thật dùng cho mã nguồn là `npx eslint "src/**/*.ts"` | |
 
 ---
 
