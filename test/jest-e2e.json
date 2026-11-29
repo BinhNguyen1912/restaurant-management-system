@@ -15,5 +15,6 @@
     "^@/(.*)$": "<rootDir>/../src/$1"
   },
   "testTimeout": 180000,
+  "maxWorkers": 1,
   "forceExit": true
 }

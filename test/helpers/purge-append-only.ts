@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { PrismaService } from '../src/shared/service/prisma.service'
+import { PrismaService } from '../../src/shared/service/prisma.service'
 
 /**
  * Dọn `LedgerEntry`/`LedgerLine`/`AuditLog` trong test.

@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * VAT phải theo ĐƠN, không theo chi nhánh tại thời điểm bấm.
@@ -66,8 +67,8 @@ describe('Thuế snapshot theo đơn (e2e)', () => {
     }
     if (branchId) {
       await prisma.invoiceSequence.deleteMany({ where: { branchId } })
-      // Audit log là append-only (trigger DB chặn DELETE) và trỏ tới chi nhánh, nên chỉ tắt đi.
-      await prisma.branch.update({ where: { id: branchId }, data: { isActive: false } })
+      // Audit log là append-only (trigger DB chặn DELETE) và trỏ tới chi nhánh: helper tắt đi.
+      await removeBranches(prisma, [branchId])
     }
     await app.close()
   })
