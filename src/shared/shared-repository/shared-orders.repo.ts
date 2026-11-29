@@ -70,10 +70,19 @@ export class SharedOrdersRepo {
   }
 
   /**
-   * Hoàn tiền cho đơn đã thu: ghi **bút toán đảo** (sự kiện gốc + đảo, không sửa bản gốc),
-   * đảo luôn giá vốn, và đánh dấu `Payment` REFUNDED.
+   * Hoàn tiền cho đơn đã thu: ghi **bút toán đảo** cho TỪNG bút toán thu tiền của đơn (sự kiện gốc
+   * + đảo, không sửa bản gốc), đảo luôn giá vốn, và đánh dấu `Payment` đã hoàn.
    *
-   * `idempotencyKey` theo `paymentId` ⇒ huỷ 2 lần chỉ sinh 1 bút toán đảo.
+   * Tìm bút toán theo **đơn** (`LedgerLine.orderId`) chứ không theo `Order.paymentId`: đơn có cọc
+   * thì phần còn lại được thu bằng một `Payment` MỚI (`collected`) và bút toán mang `refId` của
+   * payment đó, trong khi `Order.paymentId` vẫn trỏ về payment cọc. Tìm theo payment cọc thì không
+   * thấy bút toán nào, và code cũ bỏ qua trong im lặng — doanh thu của đơn đã huỷ ở lại sổ.
+   *
+   * `idempotencyKey` theo bút toán gốc (+ `reversalOfId` UNIQUE) ⇒ huỷ 2 lần chỉ sinh 1 bút toán đảo.
+   *
+   * Phần cọc đã tất toán thành doanh thu: bút toán đảo trả nó về `DEPOSIT_LIABILITY` (tiền còn nợ
+   * khách), nên payment cọc KHÔNG bị đánh dấu REFUNDED — trả cọc là thao tác riêng (Nợ
+   * `DEPOSIT_LIABILITY` / Có `CASH`), không phải hệ quả của việc huỷ đơn.
    */
   private async refundPaidOrder(
     tx: PrismaTransaction,
@@ -81,23 +90,38 @@ export class SharedOrdersRepo {
   ) {
     const { orderId, paymentId, branchId, updatedById, reason } = args
 
-    const original = await tx.ledgerEntry.findFirst({
-      where: {
-        branchId,
-        refType: { in: ['ORDER_PAID_CASH', 'ORDER_PAID_VNPAY'] },
-        refId: paymentId,
-        status: 'POSTED',
-      },
+    const paidEntryWhere: Prisma.LedgerEntryWhereInput = {
+      branchId,
+      status: 'POSTED',
+      refType: { in: ['ORDER_PAID_CASH', 'ORDER_PAID_VNPAY'] },
+      // đã có bút toán đảo rồi thì thôi (`reversalOfId` là UNIQUE, ghi lần hai sẽ nổ)
+      reversal: { is: null },
+    }
+
+    // Mọi lần thu tiền của đơn: đơn thường 1 bút toán; đơn có cọc vẫn 1 bút toán (phần cọc nằm
+    // trong đó bằng dòng Nợ `DEPOSIT_LIABILITY`), nhưng mỗi lần thu bổ sung là thêm 1 bút toán.
+    let originals = await tx.ledgerEntry.findMany({
+      where: { ...paidEntryWhere, lines: { some: { orderId } } },
       include: { lines: { include: { account: true } } },
+      orderBy: { id: 'asc' },
     })
 
-    if (original) {
+    if (originals.length === 0) {
+      // Bút toán cũ (dòng sổ chưa mang `orderId`): chỉ còn đường liên kết qua payment.
+      originals = await tx.ledgerEntry.findMany({
+        where: { ...paidEntryWhere, refId: paymentId },
+        include: { lines: { include: { account: true } } },
+        orderBy: { id: 'asc' },
+      })
+    }
+
+    for (const original of originals) {
       await this.ledgerPosting.postEntry(
         {
           branchId,
           refType: 'REFUND',
-          refId: paymentId,
-          idempotencyKey: `refund:payment:${paymentId}`,
+          refId: original.refId,
+          idempotencyKey: `refund:entry:${original.id}`,
           reversalOfId: original.id,
           memo: reason,
           lines: original.lines.map((line) => ({
@@ -105,7 +129,7 @@ export class SharedOrdersRepo {
             direction: line.direction === 'DEBIT' ? ('CREDIT' as const) : ('DEBIT' as const),
             amount: line.amount,
             orderId,
-            paymentId,
+            paymentId: line.paymentId ?? original.refId,
           })),
         },
         tx,
@@ -137,26 +161,37 @@ export class SharedOrdersRepo {
       )
     }
 
-    const payment = await tx.payment.findUnique({ where: { id: paymentId }, select: { amount: true } })
-    await tx.payment.update({
-      where: { id: paymentId },
-      data: { status: PaymentStatus.REFUNDED, refundedAmount: payment?.amount ?? new Prisma.Decimal(0) },
-    })
+    // Chỉ đánh dấu REFUNDED những lần thu THỰC SỰ được trả lại tiền: bút toán bị đảo chính là tiền
+    // rời khỏi tài khoản quỹ, nên `refId` của nó là payment được hoàn. Một đơn có thể có nhiều
+    // payment (cọc + thu nốt) — bỏ sót cái nào là sổ nói đã hoàn mà tiền vẫn nằm ở quỹ.
+    const refundedPaymentIds = Array.from(new Set(originals.map((original) => original.refId)))
+    for (const refundedPaymentId of refundedPaymentIds) {
+      const payment = await tx.payment.findUnique({
+        where: { id: refundedPaymentId },
+        select: { amount: true, status: true },
+      })
+      if (!payment || payment.status === PaymentStatus.REFUNDED) continue
 
-    await this.auditLogService.record(
-      {
-        actorId: updatedById,
-        actorRole: null,
-        action: 'PAYMENT_REFUNDED',
-        entityType: 'PAYMENT',
-        entityId: paymentId,
-        before: { status: PaymentStatus.SUCCESS, amount: payment?.amount?.toString() ?? null },
-        after: { status: PaymentStatus.REFUNDED, orderId },
-        reason,
-        branchId,
-      },
-      tx,
-    )
+      await tx.payment.update({
+        where: { id: refundedPaymentId },
+        data: { status: PaymentStatus.REFUNDED, refundedAmount: payment.amount },
+      })
+
+      await this.auditLogService.record(
+        {
+          actorId: updatedById,
+          actorRole: null,
+          action: 'PAYMENT_REFUNDED',
+          entityType: 'PAYMENT',
+          entityId: refundedPaymentId,
+          before: { status: payment.status, amount: payment.amount.toString() },
+          after: { status: PaymentStatus.REFUNDED, orderId },
+          reason,
+          branchId,
+        },
+        tx,
+      )
+    }
   }
 
   /**
@@ -1214,7 +1249,15 @@ export class SharedOrdersRepo {
 
         const paymentStatus = current.payment?.status
         const isPaid = paymentStatus === PaymentStatus.SUCCESS || paymentStatus === PaymentStatus.PARTIALLY_REFUNDED
-        const quantityChanged = quantity !== undefined && quantity !== null
+        /**
+         * `quantity` có mặt KHÔNG có nghĩa là đổi số lượng: cùng DTO phục vụ cả huỷ đơn, và FE gửi
+         * nguyên form. Chỉ coi là đổi khi khác dòng đang SỐNG — nếu không, huỷ đơn đã thu (đường duy
+         * nhất để hoàn tiền) luôn bị chặn ở `Error.OrderAlreadyPaidCannotChangeMoney`, và trả tiền
+         * lại cho khách là việc không làm được bằng API nào.
+         */
+        const targetQuantity =
+          skuId === undefined ? undefined : current.items.find((item) => item.skuId === skuId && !item.voidedAt)?.quantity
+        const quantityChanged = quantity !== undefined && quantity !== null && quantity !== targetQuantity
         const newDiscount =
           discountTotal === undefined ? current.discountTotal : new Prisma.Decimal(discountTotal)
         const discountChanged = !newDiscount.equals(current.discountTotal)
