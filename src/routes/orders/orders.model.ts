@@ -133,6 +133,16 @@ export const VoidOrderItemBodySchema = z.object({
 })
 
 /**
+ * Chuyển đơn sang bàn khác. Cố tình KHÔNG có trường tiền nào trong body: chuyển bàn không phải
+ * cách sửa hoá đơn, tiền của đơn giữ nguyên ở bàn mới.
+ */
+export const TransferOrderTableBodySchema = z.object({
+  tableNodeId: z.number().int().positive('Bàn đích không hợp lệ'),
+  /** Lý do (không bắt buộc): "khách xin bàn gần cửa" — ghi vào nhật ký để đối soát */
+  reason: z.string().trim().max(255).optional(),
+})
+
+/**
  * Kết quả huỷ một món: đơn SAU khi tính lại tiền.
  *
  * Không dùng `OrderDetailSchema`: include của đường ghi không có `payment`/`createdBy`, và trả về
@@ -187,4 +197,5 @@ export type GuestIdParamType = z.infer<typeof GuestIdParamSchema>
 export type PayGuestOrdersType = z.infer<typeof PayGuestOrdersSchema>
 export type VoidOrderItemParamType = z.infer<typeof VoidOrderItemParamSchema>
 export type VoidOrderItemBodyType = z.infer<typeof VoidOrderItemBodySchema>
+export type TransferOrderTableBodyType = z.infer<typeof TransferOrderTableBodySchema>
 export type VoidOrderItemResType = z.infer<typeof VoidOrderItemResSchema>

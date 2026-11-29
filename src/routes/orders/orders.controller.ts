@@ -14,6 +14,8 @@ import {
   VoidOrderItemBodyDTO,
   VoidOrderItemParamDTO,
   VoidOrderItemResDTO,
+  TransferOrderTableBodyDTO,
+  TransferOrderTableResDTO,
 } from '@/routes/orders/orders.dtos'
 import { ZodSerializerDto } from 'nestjs-zod'
 import { OrderIdParamSchema } from '@/routes/orders/orders.model'
@@ -72,6 +74,28 @@ export class OrdersController {
       itemId: param.itemId,
       reason: body.reason,
       voidedById: userId,
+      actorRole: roleName,
+    })
+  }
+
+  /**
+   * Chuyển đơn sang bàn khác (khách đổi bàn giữa bữa).
+   *
+   * POST chứ không PATCH: đây là thao tác nghiệp vụ có nhật ký (ai chuyển, từ bàn nào), không phải
+   * sửa một trường của đơn — và body không có trường tiền nào, vì chuyển bàn không đổi hoá đơn.
+   */
+  @Post(':id/transfer-table')
+  @ZodSerializerDto(TransferOrderTableResDTO)
+  async transferTable(
+    @Param() param: OrderIdParamDTO,
+    @Body() body: TransferOrderTableBodyDTO,
+    @ActiveUser('userId') userId: number,
+    @ActiveRole('name') roleName: string,
+  ) {
+    return await this.ordersService.transferTable({
+      orderId: param.id,
+      body,
+      updatedById: userId,
       actorRole: roleName,
     })
   }

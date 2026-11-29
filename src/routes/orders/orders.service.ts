@@ -3,7 +3,7 @@ import { BadRequestException, Injectable } from '@nestjs/common'
 
 import { OrdersRepo } from '@/routes/orders/orders.repo'
 import { OrderNotFoundException } from '@/routes/orders/orders.error'
-import { OrderQueryType } from '@/routes/orders/orders.model'
+import { OrderQueryType, TransferOrderTableBodyType } from '@/routes/orders/orders.model'
 import { CreateNewOrderType, UpdateOrderType } from '@/shared/models/shared-order.model'
 import { SharedOrdersRepo } from '@/shared/shared-repository/shared-orders.repo'
 import { PrismaService } from '@/shared/service/prisma.service'
@@ -95,6 +95,32 @@ export class OrdersService {
       branchId,
     })
     return { order }
+  }
+
+  /**
+   * Chuyển đơn sang bàn khác. Kiểm chi nhánh như mọi đường GHI khác: biết `orderId` không được
+   * phép chuyển đơn của chi nhánh khác sang bàn của mình.
+   */
+  async transferTable({
+    orderId,
+    body,
+    updatedById,
+    actorRole,
+  }: {
+    orderId: number
+    body: TransferOrderTableBodyType
+    updatedById: number
+    actorRole?: string | null
+  }) {
+    const branchId = await resolveBranchScope(this.prismaService, { userId: updatedById, roleName: actorRole })
+    return await this.sharedOrdersRepo.transferTable({
+      orderId,
+      tableNodeId: body.tableNodeId,
+      reason: body.reason,
+      updatedById,
+      actorRole,
+      branchId,
+    })
   }
 
   async createOrderForGuest({
