@@ -44,7 +44,9 @@ const d = (value: Prisma.Decimal.Value | undefined | null): Prisma.Decimal =>
  * - Có phí phục vụ = phí − phần VAT nằm trong phí (khi giá menu đã gồm thuế)
  * - Phần chênh còn lại (dữ liệu cũ backfill, làm tròn) ghi vào `ROUNDING_ADJUSTMENT`
  *   để bút toán LUÔN cân — thà lộ ra 1 dòng chênh còn hơn ghi sổ lệch.
- * - Tip không ghi sổ (khoan làm).
+ * - Có `TIP_PAYABLE` = tip: tiền khách thưởng là nợ phải trả nhân viên, KHÔNG phải doanh thu của
+ *   quán. Trước đây tip không ghi sổ nên nó rơi vào `ROUNDING_ADJUSTMENT` — tài khoản chỉ được
+ *   phép lệch ≤ 1đ làm tròn, gặp đơn có tip là sai bản chất.
  *
  * Hàm này cam kết: Σ Nợ = Σ Có = `grandTotal`, cọc chỉ đổi chỗ ghi nợ chứ không đổi tổng.
  */
@@ -88,6 +90,9 @@ export function buildOrderLedgerLines(
   if (serviceNet.greaterThan(0)) lines.push({ accountCode: 'SERVICE_CHARGE', direction: 'CREDIT', amount: serviceNet })
 
   if (tax.greaterThan(0)) lines.push({ accountCode: 'TAX_PAYABLE', direction: 'CREDIT', amount: tax })
+
+  // Tip là nợ phải trả nhân viên: ghi riêng để không bị coi là doanh thu hay sai số làm tròn.
+  if (tip.greaterThan(0)) lines.push({ accountCode: 'TIP_PAYABLE', direction: 'CREDIT', amount: tip })
 
   const credited = lines
     .filter((line) => line.direction === 'CREDIT')

@@ -5,7 +5,7 @@ import { resolveBranchScope } from '@/shared/service/branch.resolver'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { ReportsRepo } from '@/routes/reports/reports.repo'
 import { ReportRangeType } from '@/routes/reports/reports.model'
-import { aggregateSummaries, resolveRange } from '@/routes/reports/revenue-summary'
+import { aggregateSummaries, paymentRefIds, resolveRange } from '@/routes/reports/revenue-summary'
 import { SYSTEM_TIME_ZONE } from '@/shared/config/timezone'
 
 /**
@@ -77,7 +77,9 @@ export class ReportsService {
     const { from, to, gte, lte } = resolveRange(query.fromDate, query.toDate)
 
     const rows = await this.repo.ledgerRows(gte, lte, branchId)
-    const cells = aggregateSummaries(rows)
+    // cột giảm giá không có trong sổ: nạp snapshot của chính các đơn vừa gặp ở bút toán thu tiền
+    const discounts = await this.repo.orderDiscounts(paymentRefIds(rows))
+    const cells = aggregateSummaries(rows, { discounts })
 
     const cleared = await this.repo.clearRange(new Date(`${from}T00:00:00.000Z`), new Date(`${to}T00:00:00.000Z`), branchId)
     const written = await this.repo.upsertMany(cells)
@@ -320,7 +322,8 @@ export class ReportsService {
       const gte = new Date(`${start.toISOString().slice(0, 10)}T00:00:00.000+07:00`)
       const lte = new Date(`${from}T23:59:59.999+07:00`)
       const rows = await this.repo.ledgerRows(gte, lte, branch.id)
-      const cells = aggregateSummaries(rows)
+      const discounts = await this.repo.orderDiscounts(paymentRefIds(rows))
+      const cells = aggregateSummaries(rows, { discounts })
       await this.repo.clearRange(start, to, branch.id)
       const written = await this.repo.upsertMany(cells)
       this.logger.log(`cron recompute branch=${branch.id}: ${written} ô`)

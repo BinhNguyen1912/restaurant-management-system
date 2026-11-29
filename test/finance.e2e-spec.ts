@@ -843,6 +843,83 @@ describe('Finance (e2e)', () => {
     expect(delta('CASH')).toBe(delta('REVENUE_FOOD') + delta('SERVICE_CHARGE') + delta('TAX_PAYABLE'))
   })
 
+  /**
+   * Mục M2 #3 của kế hoạch (ADR 0002): sổ cái KHÔNG có dòng `DISCOUNT`, nên cột giảm giá của báo
+   * cáo trước đây luôn 0 và `gross` hụt đúng phần VAT của khoản giảm. Nay báo cáo đọc giảm giá từ
+   * snapshot của đơn, quy về doanh thu thuần; `gross` vẫn = doanh thu món + giảm giá.
+   */
+  it('báo cáo: cột giảm giá lấy từ snapshot của đơn, gross khớp doanh thu món của sổ cái', async () => {
+    const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
+    const table = await takeTable(branch!.id)
+    const guestLogin = await api()
+      .post('/guest/login')
+      .send({ name: 'e2e báo cáo giảm giá', tableNodeId: table!.id, token: table!.token })
+      .expect(201)
+    const guestId = guestLogin.body.guest.id as number
+    created.guestIds.push(guestId)
+
+    const sku = await pickSkuWithRecipe()
+    const code = `BGDG${Date.now()}`
+    const voucher = await prisma.voucher.create({
+      data: {
+        code,
+        discountType: 'PERCENT',
+        discountValue: 10,
+        startAt: new Date(Date.now() - 60_000),
+        endAt: new Date(Date.now() + 60 * 60 * 1000),
+        usageLimit: 5,
+        status: 'ACTIVE',
+      },
+    })
+    created.voucherIds.push(voucher.id)
+
+    const order = await createGuestOrder(guestId, [{ skuId: sku!.id, quantity: 2 }], `?voucherCode=${code}`)
+    created.orderIds.push(order.body.id)
+    created.paymentIds.push(order.body.paymentId)
+
+    /**
+     * Ô của hôm nay: gọi recompute tay (không dựa vào TTL 60s của projection), và đọc chênh lệch
+     * trước/sau khi thu tiền để số của các đơn khác trong cùng ngày không ảnh hưởng kết quả.
+     */
+    const readCell = async () => {
+      await api().post('/reports/revenue/recompute').set(auth()).send({}).expect(201)
+      const report = await api().get(`/reports/revenue?branchId=${branch!.id}`).set(auth()).expect(200)
+      return report.body.rows.find((row: any) => row.branchId === branch!.id) as any
+    }
+
+    const before = await readCell()
+    await api().post(`/orders/pay-guest/${guestId}`).send({ method: 'CASH' }).set(auth()).expect(200)
+    const after = await readCell()
+
+    // sổ cái thật sự không có dòng giảm giá — đây là lý do phải đọc từ đơn
+    const entry = await prisma.ledgerEntry.findFirst({
+      where: { refType: 'ORDER_PAID_CASH', refId: order.body.paymentId },
+      include: { lines: { include: { account: true } } },
+    })
+    expect(entry).toBeTruthy()
+    expect(entry!.lines.some((line) => line.account.code === 'DISCOUNT')).toBe(false)
+
+    const delta = (key: string) => Number(after[key]) - Number(before?.[key] ?? 0)
+
+    // giảm giá quy về doanh thu thuần: giá đã gồm VAT thì bỏ phần VAT của khoản giảm
+    const rate = Number(order.body.taxRate)
+    const expectedDiscount = order.body.pricesIncludeTax
+      ? order.body.discountTotal - Math.round((order.body.discountTotal * rate) / (100 + rate))
+      : order.body.discountTotal
+    expect(delta('discount')).toBe(expectedDiscount)
+
+    // doanh thu món của sổ cái = tiền món sau giảm − VAT của chính nó (giá chưa gồm VAT thì giữ nguyên)
+    const base = order.body.subtotal - order.body.discountTotal
+    const billed = base + order.body.serviceChargeAmount
+    const goodsVat =
+      order.body.pricesIncludeTax && billed !== 0 ? Math.round((order.body.taxTotal * base) / billed) : 0
+    const goodsNet = base - goodsVat
+
+    expect(delta('gross')).toBe(goodsNet + expectedDiscount)
+    expect(delta('gross')).toBe(delta('net') - delta('serviceCharge') + delta('discount'))
+    expect(delta('grandTotal')).toBe(order.body.grandTotal)
+  })
+
   it('tích hợp sổ cái: ghi sổ lỗi giữa transaction -> đơn và payment KHÔNG đổi trạng thái', async () => {
     const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
     const table = await takeTable(branch!.id)

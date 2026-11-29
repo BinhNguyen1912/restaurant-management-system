@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { aggregateSummaries, resolveRange, LedgerRow } from '@/routes/reports/revenue-summary'
+import { aggregateSummaries, resolveRange, LedgerRow, OrderDiscountSnapshot } from '@/routes/reports/revenue-summary'
 
 /**
  * Ticket #09: bảng tổng hợp phải đúng từng ô.
@@ -147,6 +147,68 @@ describe('aggregateSummaries — bảng tổng hợp doanh thu', () => {
     ])
     expect(cells).toHaveLength(1)
     expect(cells[0].orderCount).toBe(1)
+  })
+})
+
+describe('cột giảm giá — đọc từ snapshot của đơn (ADR 0002)', () => {
+  const snapshot = (over: Partial<OrderDiscountSnapshot> = {}): OrderDiscountSnapshot => ({
+    paymentId: 7,
+    discountTotal: 100,
+    taxRate: 8,
+    pricesIncludeTax: true,
+    ...over,
+  })
+
+  /** đơn 1.000đ giảm 100đ, VAT 8% đã gồm trong giá: thuế 67, doanh thu món 833, khách trả 900 */
+  const discountedOrder: LedgerRow[] = [
+    row({ accountCode: 'CASH', direction: 'DEBIT', amount: '900', refId: 7 }),
+    row({ accountCode: 'REVENUE_FOOD', direction: 'CREDIT', amount: '833', refId: 7 }),
+    row({ accountCode: 'TAX_PAYABLE', direction: 'CREDIT', amount: '67', refId: 7 }),
+  ]
+
+  it('quy giảm giá về doanh thu thuần: bỏ phần VAT nằm trong số tiền giảm', () => {
+    const [cell] = aggregateSummaries(discountedOrder, { discounts: [snapshot()] })
+
+    expect(cell.discount.toNumber()).toBe(93) // 100 − 7 VAT
+    expect(cell.net.toNumber()).toBe(833)
+    expect(cell.gross.toNumber()).toBe(926) // 1.000 − 74 VAT: tiền món trước giảm, chưa thuế
+    expect(cell.grandTotal.toNumber()).toBe(900)
+  })
+
+  it('giá chưa gồm VAT: giảm giá giữ nguyên, không trích thuế', () => {
+    const [cell] = aggregateSummaries(
+      [
+        row({ accountCode: 'CASH', direction: 'DEBIT', amount: '972', refId: 7 }),
+        row({ accountCode: 'REVENUE_FOOD', direction: 'CREDIT', amount: '900', refId: 7 }),
+        row({ accountCode: 'TAX_PAYABLE', direction: 'CREDIT', amount: '72', refId: 7 }),
+      ],
+      { discounts: [snapshot({ pricesIncludeTax: false })] },
+    )
+
+    expect(cell.discount.toNumber()).toBe(100)
+    expect(cell.gross.toNumber()).toBe(1000) // 900 + 100
+  })
+
+  it('hoàn tiền trả lại giảm giá: ngày hoàn không còn treo giảm giá', () => {
+    const [cell] = aggregateSummaries(
+      [
+        ...discountedOrder,
+        row({ accountCode: 'REVENUE_FOOD', direction: 'DEBIT', amount: '833', refType: 'REFUND', refId: 7 }),
+        row({ accountCode: 'TAX_PAYABLE', direction: 'DEBIT', amount: '67', refType: 'REFUND', refId: 7 }),
+        row({ accountCode: 'CASH', direction: 'CREDIT', amount: '900', refType: 'REFUND', refId: 7 }),
+      ],
+      { discounts: [snapshot()] },
+    )
+
+    expect(cell.net.toNumber()).toBe(0)
+    expect(cell.discount.toNumber()).toBe(0)
+    expect(cell.gross.toNumber()).toBe(0)
+  })
+
+  it('mỗi đơn chỉ cộng giảm giá MỘT lần dù bút toán có nhiều dòng', () => {
+    const [cell] = aggregateSummaries(discountedOrder, { discounts: [snapshot()] })
+    expect(cell.discount.toNumber()).toBe(93) // không phải 279
+    expect(cell.orderCount).toBe(1)
   })
 })
 
