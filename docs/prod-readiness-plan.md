@@ -90,6 +90,7 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | 34 | `/audit-logs` trả **500**: `AuditLogResSchema.action` là enum zod **đóng** nhưng được chép tay song song với union TS ở `audit-log.service.ts`; hai danh sách lệch nhau **8 action đã có trong DB** (`POINTS_REDEEMED`, `CONSENT_RECORDED`, `CUSTOMER_ANONYMIZED`, `CUSTOMER_NOTE_UPDATED`, `TWO_FACTOR_ENABLED/DISABLED/RESET`, `LOGIN_LOCKED`) ⇒ chỉ một dòng như vậy là cả endpoint ném lỗi serialize, đúng lúc cần xem ai đã huỷ món. Nay `AUDIT_ACTIONS`/`AUDIT_ENTITY_TYPES` là nguồn duy nhất, model suy ra bằng `z.enum(...)` | `audit-log.service.ts`, `audit-log.model.ts`, FE `audit-log.schema.ts`, `audit-log-table.tsx` | `invoice-void-item.e2e-spec.ts` (`GET /audit-logs` — đỏ trước, xanh sau) |
 | 35 | FE **không gửi một header bảo vệ nào**: site khác nhúng iframe được, thiếu `nosniff`/HSTS/`Referrer-Policy`, không CSP. Nay `next.config.mjs` có `headers()` cho mọi route + `poweredByHeader: false`. `script-src` vẫn phải giữ `'unsafe-inline'` (Next 14 chèn script inline cho hydration — bỏ được chỉ khi chuyển nonce + middleware, mà nonce ép **mọi** trang thành dynamic render), nên CSP này chặn script ngoài/`eval`/`<object>`/đổi `<base>`/form ra ngoài/nhúng iframe, **không** chặn inline script. `connect-src`/`img-src` siết theo `NEXT_PUBLIC_URL` để không tự bắn chân khi deployment còn chạy http | FE `next.config.mjs`, FE `docs/deploy.md` | chạy thật `node server.js` (đúng đường production) rồi `curl -D -`: đủ 7 header, không còn `X-Powered-By`; ba nhánh `prod+https` / `prod+http` / `dev` cho CSP đúng như thiết kế |
 | 36 | Throttler khoá **theo IP**: nhiều người chung một IP (phòng kế toán, NAT nhà mạng) ăn chung xô 40 request/phút — quán đông là 429 hàng loạt, còn kẻ tấn công chỉ cần đổi IP là có xô mới. Nay đã đăng nhập thì khoá `user:<userId>` (guard chạy sau `AuthenticationGuard` nên `request.user` là người thật, không phải giá trị client tự khai); chỉ rơi về `ip:<IP client sau proxy>` khi chưa đăng nhập | `src/shared/guard/throttler-behind-proxy.guard.ts` | `throttler-behind-proxy.guard.spec.ts` (6 ca: chung IP vẫn khác xô, `userId=0` không rơi về IP, lấy IP client qua `X-Forwarded-For`) |
+| 37 | BE `npm audit --omit=dev`: **34 lỗ hổng / 21 high**; `bull` (kéo theo bởi `@nestjs/bull`) là gói **không có bản vá**, mà `reminder-cron.service.ts` là chỗ duy nhất còn dùng nó trong khi queue thật là bullmq. Nay: gỡ `@nestjs/bull` + `bull`, nâng `zod`/`axios`/`lodash`/`moment`, thêm `overrides` cho `express`/`body-parser`/`qs`/`path-to-regexp`/`multer`/`ws`/`jws`/… → **14 lỗ hổng / 7 high / 0 critical**, phần còn lại ghi rõ vì sao chưa chạm được (Nest 12, Prisma 7, pattern không đến từ request) | `package.json`, `src/job/reminder-cron.service.ts`, `docs/dependency-audit.md` | `tsc` · `eslint src` · 429 unit · 142 e2e `--runInBand` · `nest build`; riêng `multer` 1→2 phải probe tay 5 ca vì e2e **không có** test upload — 5/5 pass |
 
 ### 0.2 Còn lại, xếp theo mức chặn production
 
@@ -171,7 +172,7 @@ phân tán (M12); `npm audit` 35/18 lỗ hổng (M13). Tất cả nằm trong c�
 | `tsc --noEmit` FE · `next build` | PASS · PASS | |
 | Header bảo vệ FE (§0.1 #35) | đủ 7 header trên `node server.js`, không còn `X-Powered-By` | `curl -s -D - http://localhost:PORT/` |
 | Migration trên DB trắng | `prisma migrate deploy` áp hết migration, không cần reset | DB mới tinh |
-| `npm audit --omit=dev` | BE 34 (0 critical · 21 high) · FE 18 (**1 critical** · 14 high) | |
+| `npm audit --omit=dev` | BE 14 (0 critical · **7 high**, đều không có đường khai thác — xem `docs/dependency-audit.md`) · FE 18 (**1 critical** · 14 high) | |
 | `next 14.2.30` — 3 advisory RCE của Image Optimization | **Đã có biện pháp bù**, không nâng cấp vội: `next.config.mjs` chỉ bật `webp` (không avif), không đặt `dangerouslyAllowSVG`; advisory RCE thứ ba chỉ áp dụng khi chạy server **Windows**, còn image deploy là `node:20-bookworm-slim` (Linux). Bản vá đầy đủ là next ≥ 15.5.28, kéo theo React 19 — việc riêng, không gộp vào đợt tính năng | `next.config.mjs`, `Dockerfile` |
 | `npm run lint` BE | **HỎNG có sẵn**: 13 lỗi parse của `test/**` (tsconfig của eslint không gom thư mục test — đúng bằng 13 file e2e). Cổng thật dùng cho mã nguồn là `npx eslint "src/**/*.ts"` | |
 
@@ -1039,9 +1040,12 @@ dữ liệu kế toán" khi bị kiểm tra.
 
 **Việc phải làm**
 
-1. **`npm audit`**: xử lý hết critical/high có đường khai thác (BE 35, FE 18 hiện tại). Ưu tiên
-   `axios`, `express`, `path-to-regexp`, `multer`, `ws`, `zod`, `jws`; ghi lại cái không nâng được và
-   lý do (kèm biện pháp bù).
+1. **`npm audit`** — **đã xong phần làm được ngay** (§0.1 #37; chi tiết + lý do từng cái còn lại ở
+   `docs/dependency-audit.md`): BE production từ 34 lỗ hổng / 21 high xuống **14 / 7 high / 0
+   critical**, trong đó có `axios`, `express`, `path-to-regexp`, `multer`, `ws`, `zod`, `jws`, và gỡ
+   hẳn `bull`. Còn lại: 4 high của Prisma 7 + 5 moderate của Nest 12 (đợt nâng major riêng, không
+   phải bản vá), 3 high `glob`/`minimatch`/`brace-expansion` không có request nào chạm tới. FE (18
+   lỗ hổng, 1 critical) phụ thuộc `next` ≥ 15.5.28 — xem ghi chú ở §0.3.
 2. **CSP + security headers** ở FE — **đã xong** (§0.1 #35): CSP, HSTS, `nosniff`,
    `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `COOP`, `poweredByHeader: false`.
    Việc còn lại không nằm ở CSP: XSS thật sự phải chặn ở React + server, CSP chỉ giới hạn thiệt hại.
