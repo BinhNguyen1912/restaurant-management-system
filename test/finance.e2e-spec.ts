@@ -920,6 +920,45 @@ describe('Finance (e2e)', () => {
     expect(delta('grandTotal')).toBe(order.body.grandTotal)
   })
 
+  it('lệch sổ quá 1 đồng: chặn thu tiền, không ghi bút toán nào', async () => {
+    const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
+    const table = await takeTable(branch!.id)
+    const guestLogin = await api()
+      .post('/guest/login')
+      .send({ name: 'e2e lệch sổ', tableNodeId: table!.id, token: table!.token })
+      .expect(201)
+    const guestId = guestLogin.body.guest.id as number
+    created.guestIds.push(guestId)
+    const sku = await pickSkuWithRecipe()
+    const order = await createGuestOrder(guestId, [{ skuId: sku!.id, quantity: 1 }], '')
+    created.orderIds.push(order.body.id)
+    created.paymentIds.push(order.body.paymentId)
+
+    // số của đơn không khớp nhau: phần cấu thành thiếu 5.000đ so với tổng khách trả (kiểu dữ liệu
+    // backfill cũ). Tổng và payment vẫn khớp nên lọt qua bước đối chiếu số tiền, chỉ lòi ra ở sổ.
+    // Trước đây khoản này bị giấu vào ROUNDING_ADJUSTMENT: sổ vẫn "cân" nhưng doanh thu bị bịa.
+    await prisma.order.update({
+      where: { id: order.body.id },
+      data: { discountTotal: order.body.discountTotal + 5000 },
+    })
+
+    const blocked = await api().post(`/orders/pay-guest/${guestId}`).send({ method: 'CASH' }).set(auth()).expect(400)
+    expect(blocked.body.message).toBe('Error.LedgerRoundingTooLarge')
+
+    // transaction cuộn lại: đơn chưa thanh toán, không có bút toán treo
+    const [row] = await prisma.order.findMany({ where: { id: order.body.id }, select: { status: true } })
+    expect(row!.status).toBe('PENDING')
+    expect(
+      await prisma.ledgerEntry.count({ where: { refType: 'ORDER_PAID_CASH', refId: order.body.paymentId } }),
+    ).toBe(0)
+
+    // trả lại số cũ để các test sau / báo cáo cuối suite không thấy đơn lệch
+    await prisma.order.update({
+      where: { id: order.body.id },
+      data: { discountTotal: order.body.discountTotal },
+    })
+  })
+
   it('tích hợp sổ cái: ghi sổ lỗi giữa transaction -> đơn và payment KHÔNG đổi trạng thái', async () => {
     const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
     const table = await takeTable(branch!.id)
