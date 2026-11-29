@@ -1250,14 +1250,14 @@ export class SharedOrdersRepo {
         const paymentStatus = current.payment?.status
         const isPaid = paymentStatus === PaymentStatus.SUCCESS || paymentStatus === PaymentStatus.PARTIALLY_REFUNDED
         /**
-         * `quantity` có mặt KHÔNG có nghĩa là đổi số lượng: cùng DTO phục vụ cả huỷ đơn, và FE gửi
-         * nguyên form. Chỉ coi là đổi khi khác dòng đang SỐNG — nếu không, huỷ đơn đã thu (đường duy
-         * nhất để hoàn tiền) luôn bị chặn ở `Error.OrderAlreadyPaidCannotChangeMoney`, và trả tiền
-         * lại cho khách là việc không làm được bằng API nào.
+         * Huỷ đơn KHÔNG phải thao tác sửa món: khách trả món thì đơn chết, mọi con số đã chốt và
+         * được đảo bằng bút toán. Nên `quantity`/`discountTotal` client gửi kèm (cùng một DTO, FE
+         * gửi nguyên form) bị bỏ qua thay vì kích hoạt chốt chặn "đơn đã thu không đổi được tiền".
+         *
+         * Trước đây chốt chặn so theo **sự có mặt** của `quantity`, mà DTO lại bắt buộc `quantity`,
+         * nên huỷ một đơn đã thu luôn trả 400 — nhánh hoàn tiền của BE không có đường nào gọi tới.
          */
-        const targetQuantity =
-          skuId === undefined ? undefined : current.items.find((item) => item.skuId === skuId && !item.voidedAt)?.quantity
-        const quantityChanged = quantity !== undefined && quantity !== null && quantity !== targetQuantity
+        const quantityChanged = quantity !== undefined && quantity !== null && !cancelled
         const newDiscount =
           discountTotal === undefined ? current.discountTotal : new Prisma.Decimal(discountTotal)
         const discountChanged = !newDiscount.equals(current.discountTotal)
