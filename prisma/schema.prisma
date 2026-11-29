@@ -461,6 +461,9 @@ model Product {
   variants            Json
   basePrice           Decimal              @db.Decimal(14, 2)
   virtualPrice        Decimal              @db.Decimal(14, 2)
+  /// VAT (%) riêng của món — NULL = dùng mức của chi nhánh. Rượu/bia chịu 10% trong khi đồ ăn 8%,
+  /// nên mức thuế phải khai theo MÓN chứ không theo chi nhánh.
+  taxRate             Decimal?             @db.Decimal(5, 2)
   name                String               @db.VarChar(500)
   publishedAt         DateTime?
   createdById         Int?
@@ -555,6 +558,9 @@ model ProductSKUSnapshot {
   productTranslations Json
   quantity            Int
   skuPrice            Decimal   @db.Decimal(14, 2)
+  /// VAT (%) SNAPSHOT tại lúc gọi món — NULL = đơn cũ (trước VAT theo món), đọc `Order.taxRate`.
+  /// Đổi mức thuế của món sau này không được làm sai hoá đơn đã in.
+  taxRate             Decimal?  @db.Decimal(5, 2)
   /// Huỷ món tại chỗ: dòng ở lại trong đơn (còn đối soát "đã gọi rồi huỷ") nhưng không tính tiền.
   /// Không xoá dòng: xoá thì mất dấu vết vì sao hoá đơn nhỏ hơn số món khách gọi.
   voidedAt            DateTime?
@@ -987,8 +993,12 @@ model Invoice {
   /// Đầu phiếu chụp lại tại thời điểm cấp (tên, địa chỉ, logo, SĐT, MST chi nhánh). Đổi thông
   /// tin chi nhánh sau đó không làm sai phiếu đã in.
   branchSnapshot      Json
-  /// Dòng hàng chụp lại tại thời điểm cấp (món, số lượng, đơn giá) — đơn sửa sau vẫn in đúng.
+  /// Dòng hàng chụp lại tại thời điểm cấp (món, số lượng, đơn giá, mức thuế của dòng) — đơn sửa
+  /// sau vẫn in đúng.
   itemsSnapshot       Json
+  /// Thuế tách theo TỪNG MỨC tại thời điểm cấp: `[{ rate, base, tax }]`. Đơn trộn mức (bia 10% +
+  /// đồ ăn 8%) phải in được bảng VAT theo mức; Σ `tax` luôn bằng `taxTotal`.
+  taxLines            Json     @default("[]")
   note                String?  @db.VarChar(255)
   issuedAt            DateTime @default(now())
   issuedById          Int?

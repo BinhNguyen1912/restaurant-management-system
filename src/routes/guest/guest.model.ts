@@ -33,6 +33,8 @@ export const guestOrderItemSchema = z.object({
   productTranslations: z.any(),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /** VAT (%) snapshot của dòng món — khách phải thấy món mình gọi chịu mức nào */
+  taxRate: moneyOutputSchema.nullable().optional(),
   /** huỷ món tại dòng: khách phải thấy món đã huỷ chứ không thấy nó biến mất khỏi đơn */
   voidedAt: z.coerce.date().nullable().optional(),
   voidReason: z.string().nullable().optional(),

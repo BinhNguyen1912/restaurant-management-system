@@ -50,6 +50,8 @@ export const OrderResSchema = OrderSchema.extend({
       productName: z.string(),
       quantity: z.number(),
       skuPrice: moneyOutputSchema,
+      /** VAT (%) snapshot của dòng món — `null` = theo mức của đơn */
+      taxRate: moneyOutputSchema.nullable().optional(),
       productTranslations: z.any().optional(),
       /** huỷ món tại dòng (xem ProductSKUSnapshot.voidedAt) */
       voidedAt: z.coerce.date().nullable().optional(),

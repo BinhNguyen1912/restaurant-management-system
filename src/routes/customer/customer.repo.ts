@@ -354,7 +354,7 @@ export class CustomerRepo {
         paymentId: true,
         // Có `voidedAt` để `redeemPoints` bỏ dòng đã huỷ món khi tính lại tiền đơn: cộng cả
         // món đã huỷ là thu lại đúng phần vừa trả cho khách.
-        items: { select: { skuPrice: true, quantity: true, voidedAt: true } },
+        items: { select: { skuPrice: true, quantity: true, voidedAt: true, taxRate: true } },
         payment: { select: { status: true } },
         // đơn đặt cọc: Payment đang giữ tiền CỌC, không phải tổng đơn — xem `redeemPoints`
         reservation: { select: { depositAmount: true } },

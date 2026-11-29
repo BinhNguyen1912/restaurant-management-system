@@ -4,7 +4,8 @@ import { PrismaService } from '@/shared/service/prisma.service'
 import { AuditLogService } from '@/shared/service/audit-log.service'
 import { normalizeCustomerPhone } from '@/routes/customer/customer.identity'
 import { OrderStatus, PaymentStatus } from '@/shared/constants/order.constant'
-import { IssueInvoiceType, InvoiceBranchSnapshotType, InvoiceLineSnapshotType } from '@/routes/invoice/invoice.model'
+import { IssueInvoiceType, InvoiceBranchSnapshotType, InvoiceLineSnapshotType, InvoiceTaxLineType } from '@/routes/invoice/invoice.model'
+import { computeOrderMoney } from '@/shared/service/order-money'
 
 /**
  * Cấp phiếu tính tiền cho một đơn ĐÃ THU TIỀN.
@@ -80,6 +81,7 @@ export class InvoiceRepo {
             subtotal: true,
             discountTotal: true,
             serviceChargeAmount: true,
+            serviceChargeRate: true,
             taxRate: true,
             // snapshot trên đơn: phiếu phải nói đúng đơn này đã được tính VAT kiểu nào
             pricesIncludeTax: true,
@@ -89,7 +91,7 @@ export class InvoiceRepo {
             currency: true,
             payment: { select: { status: true } },
             items: {
-              select: { productName: true, skuValue: true, quantity: true, skuPrice: true, voidedAt: true },
+              select: { productName: true, skuValue: true, quantity: true, skuPrice: true, voidedAt: true, taxRate: true },
               orderBy: { id: 'asc' },
             },
             branch: { select: { code: true, name: true, address: true, logo: true, phone: true, taxCode: true, timezone: true } },
@@ -120,7 +122,45 @@ export class InvoiceRepo {
             quantity: item.quantity,
             unitPrice: Number(item.skuPrice),
             amount: Number(new Prisma.Decimal(item.skuPrice).mul(item.quantity).toDecimalPlaces(2)),
+            // mức thuế của CHÍNH dòng này: bia 10%, cơm 8% — phiếu in theo từng món
+            taxRate: item.taxRate === null ? null : Number(item.taxRate),
           }))
+
+        /**
+         * Bảng VAT theo mức, tính lại từ chính dòng hàng đã chụp + các con số của đơn: mọi đầu vào
+         * đều là snapshot (kể cả `taxRate` của từng dòng), nên phiếu in đúng mức của từng món mà
+         * không phụ thuộc cấu hình chi nhánh hiện tại.
+         */
+        const taxMoney = computeOrderMoney({
+          lines: order.items
+            .filter((item) => !item.voidedAt)
+            .map((item) => ({ price: item.skuPrice, quantity: item.quantity, taxRate: item.taxRate })),
+          discountTotal: order.discountTotal,
+          serviceChargeRate: order.serviceChargeRate,
+          taxRate: order.taxRate,
+          pricesIncludeTax: order.pricesIncludeTax,
+        })
+
+        /**
+         * Σ các mức phải bằng `taxTotal` của phiếu, nếu không phiếu tự mâu thuẫn (in bảng cộng
+         * không ra số tổng). Lệch nghĩa là dữ liệu đơn không còn khớp — thà in MỘT dòng theo mức
+         * của đơn còn hơn in một bảng sai.
+         */
+        const taxLines: InvoiceTaxLineType[] = taxMoney.taxTotal.equals(new Prisma.Decimal(order.taxTotal))
+          ? taxMoney.taxLines.map((group) => ({
+              rate: Number(group.rate),
+              base: Number(group.base),
+              tax: Number(group.tax),
+            }))
+          : [
+              {
+                rate: Number(order.taxRate),
+                base: Number(
+                  new Prisma.Decimal(order.subtotal).minus(order.discountTotal).add(order.serviceChargeAmount),
+                ),
+                tax: Number(order.taxTotal),
+              },
+            ]
 
         const branchSnapshot: InvoiceBranchSnapshotType = {
           name: order.branch?.name ?? '',
@@ -150,6 +190,7 @@ export class InvoiceRepo {
             currency: order.currency,
             branchSnapshot: branchSnapshot as unknown as Prisma.InputJsonValue,
             itemsSnapshot: lines as unknown as Prisma.InputJsonValue,
+            taxLines: taxLines as unknown as Prisma.InputJsonValue,
             note: body.note?.trim() || null,
             issuedAt: now,
             issuedById,

@@ -47,6 +47,18 @@ export const InvoiceLineSnapshotSchema = z.object({
   quantity: z.number(),
   unitPrice: moneyOutputSchema,
   amount: moneyOutputSchema,
+  /** VAT (%) của dòng tại lúc in — `null` = dòng cũ, dùng mức của phiếu (`taxRate`) */
+  taxRate: moneyOutputSchema.nullable().optional(),
+})
+
+/**
+ * Thuế tách theo TỪNG MỨC: đơn gọi bia (10%) và cơm (8%) phải in được hai dòng VAT, vì đó là thứ
+ * cơ quan thuế đối chiếu. Bất biến: Σ `tax` = `taxTotal` của phiếu.
+ */
+export const InvoiceTaxLineSchema = z.object({
+  rate: moneyOutputSchema,
+  base: moneyOutputSchema,
+  tax: moneyOutputSchema,
 })
 
 export const InvoiceSchema = z.object({
@@ -66,6 +78,8 @@ export const InvoiceSchema = z.object({
   currency: z.string(),
   branchSnapshot: InvoiceBranchSnapshotSchema,
   itemsSnapshot: z.array(InvoiceLineSnapshotSchema),
+  /** bảng VAT theo mức — phiếu cũ (chưa có) trả `[]`, FE quay về hiện một mức */
+  taxLines: z.array(InvoiceTaxLineSchema).default([]),
   note: z.string().nullable(),
   issuedAt: z.date(),
   issuedById: z.number().nullable(),
@@ -77,3 +91,4 @@ export type IssueInvoiceType = z.infer<typeof IssueInvoiceSchema>
 export type InvoiceType = z.infer<typeof InvoiceSchema>
 export type InvoiceBranchSnapshotType = z.infer<typeof InvoiceBranchSnapshotSchema>
 export type InvoiceLineSnapshotType = z.infer<typeof InvoiceLineSnapshotSchema>
+export type InvoiceTaxLineType = z.infer<typeof InvoiceTaxLineSchema>

@@ -162,3 +162,162 @@ describe('computeOrderMoney — VAT', () => {
     expect(money.grandTotal.toString()).toBe('108000')
   })
 })
+
+/**
+ * VAT theo TỪNG MÓN: cơm 8%, bia/rượu 10%.
+ *
+ * Mọi ca dưới đây kiểm thêm ba bất biến, vì đó là thứ sổ cái và phiếu in dựa vào:
+ * 1. Σ thuế của các nhóm = `taxTotal` (phiếu in xong không lệch sổ);
+ * 2. `revenue + serviceNet + taxTotal + tip = grandTotal` (bút toán cân từ đầu);
+ * 3. tính lại từ dòng món ra đúng số đã lưu (không phụ thuộc cấu hình chi nhánh hiện tại).
+ */
+describe('computeOrderMoney — nhiều mức thuế', () => {
+  const invariants = (money: ReturnType<typeof computeOrderMoney>) => {
+    const taxByGroups = money.taxLines.reduce((total, group) => total.add(group.tax), new Prisma.Decimal(0))
+    expect(taxByGroups.toString()).toBe(money.taxTotal.toString())
+    expect(money.revenue.add(money.serviceNet).add(money.taxTotal).add(money.tipAmount).toString()).toBe(
+      money.grandTotal.toString(),
+    )
+  }
+
+  it('cơm 8% + bia 10%, giá đã gồm VAT: thuế mỗi món theo mức của nó', () => {
+    const money = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 50_000, quantity: 1, taxRate: 10 },
+      ],
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+
+    // 100.000/108*8 = 7.407; 50.000/110*10 = 4.545
+    expect(money.taxTotal.toString()).toBe('11952')
+    expect(money.grandTotal.toString()).toBe('150000')
+    expect(money.taxLines.map((group) => [group.rate.toString(), group.base.toString(), group.tax.toString()])).toEqual([
+      ['10', '50000', '4545'],
+      ['8', '100000', '7407'],
+    ])
+    expect(money.revenue.toString()).toBe('138048')
+    invariants(money)
+  })
+
+  it('cơm 8% + bia 10%, giá CHƯA gồm VAT: cộng thuế lên trên theo từng mức', () => {
+    const money = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 50_000, quantity: 1, taxRate: 10 },
+      ],
+      taxRate: 8,
+      pricesIncludeTax: false,
+    })
+
+    expect(money.taxTotal.toString()).toBe('13000') // 8.000 + 5.000
+    expect(money.grandTotal.toString()).toBe('163000')
+    expect(money.revenue.toString()).toBe('150000')
+    invariants(money)
+  })
+
+  it('giảm giá chia về từng nhóm theo tỉ lệ doanh số, tổng không lệch một đồng', () => {
+    const money = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 50_000, quantity: 1, taxRate: 10 },
+      ],
+      discountTotal: 30_000,
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+
+    // 120.000 còn lại: nhóm 8% = 80.000, nhóm 10% = 40.000
+    expect(money.taxLines.map((group) => [group.rate.toString(), group.base.toString(), group.tax.toString()])).toEqual([
+      ['10', '40000', '3636'],
+      ['8', '80000', '5926'],
+    ])
+    expect(money.taxTotal.toString()).toBe('9562')
+    expect(money.grandTotal.toString()).toBe('120000')
+    invariants(money)
+  })
+
+  it('phí phục vụ chịu mức mặc định của đơn và gộp vào dòng cùng mức trên phiếu', () => {
+    const money = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 50_000, quantity: 1, taxRate: 10 },
+      ],
+      serviceChargeRate: 5,
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+
+    // phí 7.500 chịu 8% = 556, cộng vào dòng 8% (7.407) thành 7.963
+    expect(money.taxLines.map((group) => [group.rate.toString(), group.base.toString(), group.tax.toString()])).toEqual([
+      ['10', '50000', '4545'],
+      ['8', '107500', '7963'],
+    ])
+    expect(money.taxTotal.toString()).toBe('12508')
+    expect(money.grandTotal.toString()).toBe('157500')
+    expect(money.serviceNet.toString()).toBe('6904')
+    invariants(money)
+  })
+
+  it('mọi dòng cùng một mức LẠ: dùng mức của dòng, không phải mức mặc định', () => {
+    const perLine = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 10 },
+        { price: 50_000, quantity: 1, taxRate: 10 },
+      ],
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+    const wholeOrder = computeOrderMoney({
+      lines: [{ price: 150_000, quantity: 1 }],
+      taxRate: 10,
+      pricesIncludeTax: true,
+    })
+
+    expect(perLine.taxTotal.toString()).toBe(wholeOrder.taxTotal.toString())
+    expect(perLine.taxRate.toString()).toBe('10')
+    invariants(perLine)
+  })
+
+  it('dòng khai đúng mức mặc định thì y hệt đơn không khai mức (không đổi số đơn cũ)', () => {
+    const withRates = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 50_000, quantity: 1, taxRate: 8 },
+      ],
+      serviceChargeRate: 5,
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+    const legacy = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1 },
+        { price: 50_000, quantity: 1 },
+      ],
+      serviceChargeRate: 5,
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+
+    expect(withRates.taxTotal.toString()).toBe(legacy.taxTotal.toString())
+    expect(withRates.grandTotal.toString()).toBe(legacy.grandTotal.toString())
+    expect(withRates.revenue.toString()).toBe(legacy.revenue.toString())
+    expect(withRates.taxLines).toHaveLength(1)
+  })
+
+  it('dòng đã huỷ món (giá 0) không sinh nhóm thuế rỗng', () => {
+    const money = computeOrderMoney({
+      lines: [
+        { price: 100_000, quantity: 1, taxRate: 8 },
+        { price: 0, quantity: 1, taxRate: 10 },
+      ],
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+
+    expect(money.taxLines).toHaveLength(1)
+    expect(money.taxLines[0].rate.toString()).toBe('8')
+    invariants(money)
+  })
+})
