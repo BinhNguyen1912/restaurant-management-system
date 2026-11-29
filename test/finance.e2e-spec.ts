@@ -5,6 +5,7 @@ import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
 import { LedgerPostingService } from '../src/shared/service/ledger-posting.service'
 import { RedisService } from '../src/shared/service/redis.service'
+import { purgeAppendOnly } from './helpers/purge-append-only'
 
 /**
  * E2E API thật (supertest + AppModule): gọi HTTP như FE, chạm DB thật, dọn dữ liệu sau khi chạy.
@@ -278,8 +279,12 @@ describe('Finance (e2e)', () => {
         })
         if (movementEntries.length) {
           const entryIds = movementEntries.map((entry) => entry.id)
-          await attempt('cash movement ledger lines', () => prisma.ledgerLine.deleteMany({ where: { entryId: { in: entryIds } } }))
-          await attempt('cash movement ledger entries', () => prisma.ledgerEntry.deleteMany({ where: { id: { in: entryIds } } }))
+          await attempt('cash movement ledger rows', () =>
+            purgeAppendOnly(prisma, async (tx) => {
+              await tx.ledgerLine.deleteMany({ where: { entryId: { in: entryIds } } })
+              await tx.ledgerEntry.deleteMany({ where: { id: { in: entryIds } } })
+            }),
+          )
         }
       }
       await attempt('cash movements', () => prisma.cashMovement.deleteMany({ where: { shiftId: { in: created.shiftIds } } }))
@@ -291,8 +296,12 @@ describe('Finance (e2e)', () => {
     })
     if (ledgerEntries.length) {
       const ids = ledgerEntries.map((entry) => entry.id)
-      await attempt('ledger lines', () => prisma.ledgerLine.deleteMany({ where: { entryId: { in: ids } } }))
-      await attempt('ledger entries', () => prisma.ledgerEntry.deleteMany({ where: { id: { in: ids } } }))
+      await attempt('ledger rows', () =>
+        purgeAppendOnly(prisma, async (tx) => {
+          await tx.ledgerLine.deleteMany({ where: { entryId: { in: ids } } })
+          await tx.ledgerEntry.deleteMany({ where: { id: { in: ids } } })
+        }),
+      )
     }
     if (created.orderIds.length) {
       // Dòng món của đơn nằm ở ProductSKUSnapshot (FK tới Order) -> xoá trước
@@ -309,10 +318,18 @@ describe('Finance (e2e)', () => {
       await attempt('ingredients', () => prisma.ingredient.deleteMany({ where: { id: { in: created.ingredientIds } } }))
     }
     if (created.orderIds.length) {
-      await attempt('cogs entries', () => prisma.ledgerEntry.deleteMany({ where: { refType: 'ORDER_COGS', refId: { in: created.orderIds } } }))
+      await attempt('cogs entries', () =>
+        purgeAppendOnly(prisma, (tx) =>
+          tx.ledgerEntry.deleteMany({ where: { refType: 'ORDER_COGS', refId: { in: created.orderIds } } }),
+        ),
+      )
     }
     if (created.reservationIds.length) {
-      await attempt('deposit settled entries', () => prisma.ledgerEntry.deleteMany({ where: { refType: 'DEPOSIT_SETTLED', refId: { in: created.reservationIds } } }))
+      await attempt('deposit settled entries', () =>
+        purgeAppendOnly(prisma, (tx) =>
+          tx.ledgerEntry.deleteMany({ where: { refType: 'DEPOSIT_SETTLED', refId: { in: created.reservationIds } } }),
+        ),
+      )
       await attempt('reservations', () => prisma.reservation.deleteMany({ where: { id: { in: created.reservationIds } } }))
     }
     if (hiddenRecipeIds.length) {
@@ -332,11 +349,11 @@ describe('Finance (e2e)', () => {
       )
     }
     if (createdProbeEntries.length) {
-      await attempt('probe ledger lines', () =>
-        prisma.ledgerLine.deleteMany({ where: { entryId: { in: createdProbeEntries } } }),
-      )
-      await attempt('probe ledger entries', () =>
-        prisma.ledgerEntry.deleteMany({ where: { id: { in: createdProbeEntries } } }),
+      await attempt('probe ledger rows', () =>
+        purgeAppendOnly(prisma, async (tx) => {
+          await tx.ledgerLine.deleteMany({ where: { entryId: { in: createdProbeEntries } } })
+          await tx.ledgerEntry.deleteMany({ where: { id: { in: createdProbeEntries } } })
+        }),
       )
     }
     if (created.userIds.length) await attempt('users', () => prisma.user.deleteMany({ where: { id: { in: created.userIds } } }))
@@ -345,15 +362,21 @@ describe('Finance (e2e)', () => {
       await attempt('vouchers', () => prisma.voucher.deleteMany({ where: { id: { in: created.voucherIds } } }))
     }
     if (created.auditEntityIds.length) {
-      await attempt('audit logs', () => prisma.auditLog.deleteMany({ where: { entityId: { in: created.auditEntityIds } } }))
+      await attempt('audit logs', () =>
+        purgeAppendOnly(prisma, (tx) => tx.auditLog.deleteMany({ where: { entityId: { in: created.auditEntityIds } } })),
+      )
     }
     if (created.reconciliationRunIds.length) {
       await attempt('reconciliation items', () => prisma.reconciliationItem.deleteMany({ where: { runId: { in: created.reconciliationRunIds } } }))
       await attempt('reconciliation runs', () => prisma.reconciliationRun.deleteMany({ where: { id: { in: created.reconciliationRunIds } } }))
     }
     if (created.reportEntryKeys.length) {
-      await attempt('report ledger lines', () => prisma.ledgerLine.deleteMany({ where: { entry: { idempotencyKey: { in: created.reportEntryKeys } } } }))
-      await attempt('report ledger entries', () => prisma.ledgerEntry.deleteMany({ where: { idempotencyKey: { in: created.reportEntryKeys } } }))
+      await attempt('report ledger rows', () =>
+        purgeAppendOnly(prisma, async (tx) => {
+          await tx.ledgerLine.deleteMany({ where: { entry: { idempotencyKey: { in: created.reportEntryKeys } } } })
+          await tx.ledgerEntry.deleteMany({ where: { idempotencyKey: { in: created.reportEntryKeys } } })
+        }),
+      )
       await attempt('report projection', () => prisma.dailyBranchSummary.deleteMany({ where: { branchId: { in: created.branchIds } } }))
     }
     if (created.branchIds.length) await attempt('branches', () => prisma.branch.deleteMany({ where: { id: { in: created.branchIds } } }))
