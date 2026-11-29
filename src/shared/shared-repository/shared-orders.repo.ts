@@ -570,7 +570,12 @@ export class SharedOrdersRepo {
         const validatedSkus = await Promise.all(skuPromises)
 
         // Tinh tien bang Decimal (ADR 0001 D5/D6); tip khoan lam => 0
-        const lines = validatedSkus.map((item) => ({ price: item.sku.price, quantity: item.quantity }))
+        // Mức thuế snapshot theo MÓN (bia/rượu 10% ≠ đồ ăn 8%); NULL = dùng mức của chi nhánh.
+        const lines = validatedSkus.map((item) => ({
+          price: item.sku.price,
+          quantity: item.quantity,
+          taxRate: item.sku.product.taxRate,
+        }))
         const subtotal = lines
           .reduce((total, line) => total.add(new Prisma.Decimal(line.price).mul(line.quantity)), new Prisma.Decimal(0))
           .toDecimalPlaces(0)
@@ -622,6 +627,7 @@ export class SharedOrdersRepo {
                 quantity: item.quantity,
                 sku: { connect: { id: item.sku.id } },
                 skuPrice: item.sku.price,
+                taxRate: item.sku.product.taxRate,
                 productTranslations: item.sku.product.productTranslations.filter((t) => t.languageId === 'vi'),
                 product: { connect: { id: item.sku.productId } },
               })),
@@ -925,7 +931,11 @@ export class SharedOrdersRepo {
       const validatedSkus = await Promise.all(skuPromises)
 
       const money = computeOrderMoney({
-        lines: validatedSkus.map((item) => ({ price: item.sku.price, quantity: item.quantity })),
+        lines: validatedSkus.map((item) => ({
+          price: item.sku.price,
+          quantity: item.quantity,
+          taxRate: item.sku.product.taxRate,
+        })),
         taxRate: table.taxRate,
         serviceChargeRate: table.serviceChargeRate,
         pricesIncludeTax: table.pricesIncludeTax,
@@ -966,6 +976,7 @@ export class SharedOrdersRepo {
               quantity: item.quantity,
               sku: { connect: { id: item.sku.id } },
               skuPrice: item.sku.price,
+              taxRate: item.sku.product.taxRate,
               productTranslations: item.sku.product.productTranslations.filter((t) => t.languageId === 'vi'),
               product: { connect: { id: item.sku.productId } },
             })),
@@ -1080,7 +1091,16 @@ export class SharedOrdersRepo {
           pricesIncludeTax: true,
           grandTotal: true,
           items: {
-            select: { id: true, skuId: true, productName: true, skuPrice: true, quantity: true, voidedAt: true },
+            select: {
+              id: true,
+              skuId: true,
+              productName: true,
+              skuPrice: true,
+              quantity: true,
+              voidedAt: true,
+              // mức thuế snapshot của dòng: tính lại tiền phải ra đúng số cũ, kể cả đơn trộn mức
+              taxRate: true,
+            },
           },
           payment: { select: { status: true } },
         },
@@ -1111,7 +1131,7 @@ export class SharedOrdersRepo {
       const remaining = current.items.filter((row) => row.id !== itemId && !row.voidedAt)
       const voidedAmount = new Prisma.Decimal(item.skuPrice).mul(item.quantity).toDecimalPlaces(2)
       const money = computeOrderMoney({
-        lines: remaining.map((row) => ({ price: row.skuPrice, quantity: row.quantity })),
+        lines: remaining.map((row) => ({ price: row.skuPrice, quantity: row.quantity, taxRate: row.taxRate })),
         discountTotal: current.discountTotal,
         taxRate: current.taxRate,
         serviceChargeRate: current.serviceChargeRate,
@@ -1236,7 +1256,9 @@ export class SharedOrdersRepo {
             taxRate: true,
             serviceChargeRate: true,
             pricesIncludeTax: true,
-            items: { select: { skuId: true, skuPrice: true, quantity: true, voidedAt: true } },
+            items: {
+              select: { skuId: true, skuPrice: true, quantity: true, voidedAt: true, taxRate: true },
+            },
             payment: { select: { status: true } },
           },
         })
@@ -1288,6 +1310,7 @@ export class SharedOrdersRepo {
           .map((item) => ({
             skuId: item.skuId,
             price: item.skuPrice,
+            taxRate: item.taxRate,
             quantity: quantityChanged && item.skuId === skuId ? quantity! : item.quantity,
           }))
 
@@ -1295,7 +1318,7 @@ export class SharedOrdersRepo {
         let moneyUpdate: Record<string, Prisma.Decimal> = {}
         if (quantityChanged || discountChanged) {
           const money = computeOrderMoney({
-            lines: nextItems.map((item) => ({ price: item.price, quantity: item.quantity })),
+            lines: nextItems.map((item) => ({ price: item.price, quantity: item.quantity, taxRate: item.taxRate })),
             discountTotal: newDiscount,
             taxRate: current.taxRate,
             serviceChargeRate: current.serviceChargeRate,
@@ -1797,10 +1820,10 @@ export class SharedOrdersRepo {
         // ---- tiền đơn đích: tính lại từ TOÀN BỘ dòng còn sống (cũ + vừa dồn) ----
         const targetItems = await tx.productSKUSnapshot.findMany({
           where: { orderId: targetOrderId, voidedAt: null },
-          select: { skuPrice: true, quantity: true },
+          select: { skuPrice: true, quantity: true, taxRate: true },
         })
         const money = computeOrderMoney({
-          lines: targetItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity })),
+          lines: targetItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity, taxRate: item.taxRate })),
           discountTotal: target.discountTotal,
           taxRate: target.taxRate,
           serviceChargeRate: target.serviceChargeRate,

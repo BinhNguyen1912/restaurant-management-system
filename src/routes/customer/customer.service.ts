@@ -467,7 +467,7 @@ export class CustomerService {
       }
 
       const money = computeOrderMoney({
-        lines: liveItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity })),
+        lines: liveItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity, taxRate: item.taxRate })),
         discountTotal: new Prisma.Decimal(order.discountTotal).plus(value),
         taxRate: order.taxRate,
         serviceChargeRate: order.serviceChargeRate,
