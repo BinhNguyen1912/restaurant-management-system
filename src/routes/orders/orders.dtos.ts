@@ -9,8 +9,14 @@ import {
   VoidOrderItemParamSchema,
   VoidOrderItemResSchema,
   TransferOrderTableBodySchema,
+  MergeOrdersBodySchema,
 } from '@/routes/orders/orders.model'
-import { TransferOrderTableResSchema, UpdateOrderResSchema, UpdateOrderSchema } from '@/shared/models/shared-order.model'
+import {
+  MergeOrdersResSchema,
+  TransferOrderTableResSchema,
+  UpdateOrderResSchema,
+  UpdateOrderSchema,
+} from '@/shared/models/shared-order.model'
 import { createZodDto } from 'nestjs-zod'
 
 export class ListOrdersDTO extends createZodDto(OrderQuerySchema) {}
@@ -26,3 +32,5 @@ export class VoidOrderItemBodyDTO extends createZodDto(VoidOrderItemBodySchema) 
 export class VoidOrderItemResDTO extends createZodDto(VoidOrderItemResSchema) {}
 export class TransferOrderTableBodyDTO extends createZodDto(TransferOrderTableBodySchema) {}
 export class TransferOrderTableResDTO extends createZodDto(TransferOrderTableResSchema) {}
+export class MergeOrdersBodyDTO extends createZodDto(MergeOrdersBodySchema) {}
+export class MergeOrdersResDTO extends createZodDto(MergeOrdersResSchema) {}

@@ -14,6 +14,7 @@ import {
   UpdateOrderResType,
   UpdateOrderType,
   TransferOrderTableResType,
+  MergeOrdersResType,
 } from '@/shared/models/shared-order.model'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { RedisService } from '@/shared/service/redis.service'
@@ -1418,6 +1419,46 @@ export class SharedOrdersRepo {
   }
 
   /**
+   * Trả bàn về TRỐNG khi và chỉ khi không còn ai ngồi: không còn đơn sống (kể cả `COMPLETED`
+   * chưa thu) và không còn khách nào trong phiên.
+   *
+   * Dùng chung cho chuyển bàn và gộp đơn — cả hai đều là "dời đơn ra khỏi bàn". Nếu mỗi bên tự
+   * viết thì một bên sẽ quên `COMPLETED`, và đường đó thành lỗ hổng đóng bàn đang chờ thu tiền.
+   *
+   * Trả `true` khi bàn vừa được trả về trống, `false` khi còn người hoặc bàn vốn đã trống.
+   */
+  private async releaseTableIfEmpty(
+    tx: PrismaTransaction,
+    { tableNodeId, updatedById }: { tableNodeId: number; updatedById: number },
+  ): Promise<boolean> {
+    const [liveOrders, guests] = await Promise.all([
+      tx.order.count({
+        where: {
+          tableNodeId,
+          deletedAt: null,
+          status: {
+            in: [
+              OrderStatus.PENDING,
+              OrderStatus.CONFIRMED,
+              OrderStatus.PREPARING,
+              OrderStatus.READY,
+              OrderStatus.COMPLETED,
+            ],
+          },
+        },
+      }),
+      tx.guest.count({ where: { tableNodeId, deletedAt: null } }),
+    ])
+    if (liveOrders > 0 || guests > 0) return false
+
+    const released = await tx.tableNode.updateMany({
+      where: { id: tableNodeId, openedAt: { not: null } },
+      data: { status: TableStatus.AVAILABLE, openedAt: null, openedById: null, updatedById },
+    })
+    return released.count === 1
+  }
+
+  /**
    * Chuyển đơn sang bàn khác — nghiệp vụ thu ngân VN ("khách đổi bàn"). Trước đây phải làm bằng
    * "huỷ đơn + tạo lại": mất số món đã báo bếp, mất giờ vào bàn, và hoá đơn cũ vẫn nằm trong sổ.
    * Ở đây chỉ đổi CHỖ NGỒI, không động vào một đồng nào của đơn.
@@ -1539,33 +1580,11 @@ export class SharedOrdersRepo {
         })
 
         // ---- bàn cũ: chỉ trả về trống khi thật sự không còn ai ----
-        const [liveOrdersOnOldTable, guestsOnOldTable] = await Promise.all([
-          tx.order.count({
-            where: {
-              tableNodeId: current.tableNodeId,
-              deletedAt: null,
-              id: { not: orderId },
-              status: {
-                in: [
-                  OrderStatus.PENDING,
-                  OrderStatus.CONFIRMED,
-                  OrderStatus.PREPARING,
-                  OrderStatus.READY,
-                  OrderStatus.COMPLETED,
-                ],
-              },
-            },
-          }),
-          tx.guest.count({ where: { tableNodeId: current.tableNodeId, deletedAt: null } }),
-        ])
-        let fromTableReleased = false
-        if (liveOrdersOnOldTable === 0 && guestsOnOldTable === 0) {
-          const released = await tx.tableNode.updateMany({
-            where: { id: current.tableNodeId, openedAt: { not: null } },
-            data: { status: TableStatus.AVAILABLE, openedAt: null, openedById: null, updatedById },
-          })
-          fromTableReleased = released.count === 1
-        }
+        // Đơn đã đổi `tableNodeId` ở trên, nên nó không còn được tính vào bàn cũ.
+        const fromTableReleased = await this.releaseTableIfEmpty(tx, {
+          tableNodeId: current.tableNodeId,
+          updatedById,
+        })
 
         // ---- audit trong CÙNG transaction: chuyển bàn rollback thì nhật ký cũng rollback ----
         await this.auditLogService.record(
@@ -1607,6 +1626,228 @@ export class SharedOrdersRepo {
       }
     } catch (error) {
       console.log('[ERROR.TRANSFER-TABLE]', error)
+      throw error
+    }
+  }
+
+  /**
+   * Gộp đơn: dồn món của đơn nguồn sang đơn đích, đơn nguồn bị huỷ.
+   *
+   * Nghiệp vụ quầy VN: hai bàn nhập chung, hoặc bàn bên cạnh gọi thêm — khách trả một lần.
+   * Trước đây phải "huỷ cả hai rồi gọi lại từ đầu": mất phần đã báo bếp, mất dấu vết.
+   *
+   * Bất biến:
+   *  - Không gộp khi tiền đã CHỐT: đơn đã thu (kể cả thu một phần), hoặc đơn đã cấp phiếu.
+   *    Phiếu đã in mang số tiền của đơn nguồn; gộp sau đó làm con số trên phiếu thành sai, mà
+   *    sửa phiếu đã cấp thì phá chính nguyên tắc "phiếu là ảnh chụp tại thời điểm cấp".
+   *  - Giảm giá / voucher / điểm đang treo trên đơn NGUỒN thì không gộp: chúng cấp cho đơn đó,
+   *    dồn món sang đơn khác là mất phần khách đã được hưởng. Bỏ giảm giá ở đơn nguồn rồi gộp.
+   *  - Chỉ dồn dòng CÒN SỐNG. Dòng đã huỷ món ở lại đơn nguồn: nó là dấu vết "gọi rồi huỷ" của
+   *    đơn đó, dồn sang đơn khác thì phiếu khách kia có món họ không gọi.
+   *  - Đơn nguồn bị huỷ bằng `updateMany` có điều kiện `status` đã đọc: hai thu ngân cùng gộp
+   *    một đơn nguồn vào hai đơn khác thì đúng một người thắng, người kia 409.
+   *  - Nguyên liệu đã trừ KHÔNG hoàn và bút toán giá vốn KHÔNG đảo: món vẫn được nấu và bán,
+   *    chỉ là bán trên đơn đích. Ở mức chi nhánh sổ vẫn đúng; audit ghi cả hai mã đơn để đối soát.
+   */
+  async mergeOrders({
+    sourceOrderId,
+    targetOrderId,
+    reason,
+    updatedById,
+    actorRole,
+    branchId,
+  }: {
+    sourceOrderId: number
+    targetOrderId: number
+    reason?: string
+    updatedById: number
+    actorRole?: string | null
+    /** Chi nhánh của người gọi (`undefined` = ADMIN): chặn gộp đơn của chi nhánh khác. */
+    branchId?: number
+  }): Promise<MergeOrdersResType> {
+    if (sourceOrderId === targetOrderId) throw new BadRequestException('Error.SameOrderCannotMerge')
+
+    try {
+      const result = await this.prismaService.$transaction(async (tx) => {
+        const orders = await tx.order.findMany({
+          where: {
+            id: { in: [sourceOrderId, targetOrderId] },
+            deletedAt: null,
+            ...(branchId ? { branchId } : {}),
+          },
+          select: {
+            id: true,
+            status: true,
+            branchId: true,
+            paymentId: true,
+            tableNodeId: true,
+            guestId: true,
+            voucherSnapshotId: true,
+            discountTotal: true,
+            grandTotal: true,
+            taxRate: true,
+            serviceChargeRate: true,
+            payment: { select: { status: true } },
+            invoice: { select: { id: true } },
+            branch: { select: { pricesIncludeTax: true } },
+            pointRedemptions: { where: { voidedAt: null }, select: { id: true } },
+            settlingPayments: { where: { status: PaymentStatus.SUCCESS }, select: { id: true } },
+          },
+        })
+        const source = orders.find((order) => order.id === sourceOrderId)
+        const target = orders.find((order) => order.id === targetOrderId)
+        if (!source) throw new BadRequestException(`Không tìm thấy đơn #${sourceOrderId}`)
+        if (!target) throw new BadRequestException(`Không tìm thấy đơn #${targetOrderId}`)
+
+        /** Đơn đích phải còn MỞ: dồn món vào đơn bếp đã đóng thì món không ai làm. */
+        const openStatuses: string[] = [
+          OrderStatus.PENDING,
+          OrderStatus.CONFIRMED,
+          OrderStatus.PREPARING,
+          OrderStatus.READY,
+        ]
+
+        if (source.status === OrderStatus.CANCELLED || target.status === OrderStatus.CANCELLED) {
+          throw new BadRequestException('Error.OrderCancelledCannotMerge')
+        }
+        /**
+         * Đã thu tiền (kể cả thu một phần) thì không gộp: cộng thêm món vào đơn đã trả là đổi
+         * số tiền phải thu mà không có bút toán đảo nào — cùng lý do với chốt chặn `updateOrder`.
+         */
+        const isSettled = (order: (typeof orders)[number]) =>
+          order.status === OrderStatus.PAID ||
+          order.payment?.status === PaymentStatus.SUCCESS ||
+          order.payment?.status === PaymentStatus.PARTIALLY_REFUNDED ||
+          order.settlingPayments.length > 0
+        if (isSettled(source) || isSettled(target)) {
+          throw new BadRequestException('Error.OrderAlreadyPaidCannotMerge')
+        }
+        if (source.invoice || target.invoice) {
+          throw new BadRequestException('Error.OrderHasInvoiceCannotMerge')
+        }
+        if (!openStatuses.includes(target.status)) {
+          throw new BadRequestException('Error.TargetOrderNotOpen')
+        }
+        if (
+          source.voucherSnapshotId ||
+          source.pointRedemptions.length > 0 ||
+          Number(source.discountTotal) > 0
+        ) {
+          throw new BadRequestException('Error.OrderDiscountCannotMerge')
+        }
+
+        // ---- huỷ đơn nguồn NGUYÊN TỬ: trạng thái đã đọc nằm trong WHERE ----
+        const cancelledSource = await tx.order.updateMany({
+          where: { id: sourceOrderId, status: source.status, deletedAt: null },
+          data: { status: OrderStatus.CANCELLED, updatedById },
+        })
+        if (cancelledSource.count === 0) throw new ConflictException('Error.OrderChangedWhileMerging')
+
+        const moved = await tx.productSKUSnapshot.updateMany({
+          where: { orderId: sourceOrderId, voidedAt: null },
+          data: { orderId: targetOrderId },
+        })
+
+        // ---- tiền đơn đích: tính lại từ TOÀN BỘ dòng còn sống (cũ + vừa dồn) ----
+        const targetItems = await tx.productSKUSnapshot.findMany({
+          where: { orderId: targetOrderId, voidedAt: null },
+          select: { skuPrice: true, quantity: true },
+        })
+        const money = computeOrderMoney({
+          lines: targetItems.map((item) => ({ price: item.skuPrice, quantity: item.quantity })),
+          discountTotal: target.discountTotal,
+          taxRate: target.taxRate,
+          serviceChargeRate: target.serviceChargeRate,
+          pricesIncludeTax: target.branch?.pricesIncludeTax ?? true,
+        })
+        const merged = await tx.order.update({
+          where: { id: targetOrderId },
+          data: {
+            discountTotal: money.discountTotal,
+            subtotal: money.subtotal,
+            serviceChargeAmount: money.serviceChargeAmount,
+            taxTotal: money.taxTotal,
+            grandTotal: money.grandTotal,
+            updatedById,
+          },
+        })
+        // Khách chưa trả thì số tiền phải thu phải khớp tổng mới; đã trả thì chặn ở trên rồi.
+        if (target.paymentId && target.payment?.status === PaymentStatus.PENDING) {
+          await tx.payment.update({
+            where: { id: target.paymentId },
+            data: { amount: money.grandTotal },
+          })
+        }
+
+        // ---- bàn của đơn nguồn: cùng quy tắc với chuyển bàn ----
+        const sourceTableReleased = source.tableNodeId
+          ? await this.releaseTableIfEmpty(tx, { tableNodeId: source.tableNodeId, updatedById })
+          : false
+
+        await this.auditLogService.record(
+          {
+            actorId: updatedById,
+            actorRole: actorRole ?? null,
+            action: 'ORDER_MERGED',
+            entityType: 'ORDER',
+            entityId: sourceOrderId,
+            before: {
+              sourceOrderId,
+              sourceStatus: source.status,
+              sourceGrandTotal: source.grandTotal.toString(),
+              targetOrderId,
+              targetGrandTotal: target.grandTotal.toString(),
+            },
+            after: { targetGrandTotal: merged.grandTotal.toString(), movedLines: moved.count },
+            reason: reason?.trim() || null,
+            branchId: source.branchId,
+          },
+          tx,
+        )
+
+        return {
+          sourceGuestId: source.guestId,
+          targetGuestId: target.guestId,
+          movedLines: moved.count,
+          grandTotal: merged.grandTotal.toString(),
+          sourceTableReleased,
+        }
+      })
+
+      /**
+       * Báo cho cả hai phía SAU khi commit. Hiện app khách chưa đăng ký event này nên nó chỉ là
+       * tín hiệu cho client WS đang mở; đơn đổi ở lần tải lại. Cố tình KHÔNG gửi kèm `order`:
+       * gửi đơn đích cho khách của đơn nguồn là đưa hoá đơn của bàn khác cho họ xem.
+       */
+      const affected = [result.sourceGuestId, result.targetGuestId].filter(
+        (guestId): guestId is number => guestId != null && guestId !== 0,
+      )
+      if (affected.length > 0) {
+        const sockets = await this.prismaService.socket.findMany({
+          where: { guestId: { in: affected } },
+          select: { socketId: true, guestId: true },
+        })
+        for (const socket of sockets) {
+          this.appGateway.server.to(socket.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, {
+            message:
+              socket.guestId === result.sourceGuestId
+                ? 'Đơn của bạn đã được gộp sang bàn khác'
+                : 'Đơn của bạn vừa được cộng thêm món từ bàn khác',
+            sourceOrderId,
+            targetOrderId,
+          })
+        }
+      }
+
+      return {
+        sourceOrderId,
+        targetOrderId,
+        movedLines: result.movedLines,
+        grandTotal: result.grandTotal,
+        sourceTableReleased: result.sourceTableReleased,
+      }
+    } catch (error) {
+      console.log('[ERROR.MERGE-ORDERS]', error)
       throw error
     }
   }
