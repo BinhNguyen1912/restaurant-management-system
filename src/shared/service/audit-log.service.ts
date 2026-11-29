@@ -62,12 +62,27 @@ export const AUDIT_ACTIONS = [
   // xoá 2FA của một tài khoản bởi người vận hành khi người dùng mất thiết bị. Không có đường
   // này thì "mất điện thoại" = "mất tài khoản", và lời giải duy nhất còn lại là sửa DB bằng tay
   'TWO_FACTOR_RESET',
+  // đổi danh mục tài khoản kế toán (§M2 #6): loại tài khoản quyết định cách đọc số dư của MỌI dòng
+  // đã ghi, nên thay đổi danh mục phải giải trình được như thay đổi quyền
+  'LEDGER_ACCOUNT_CREATED',
+  'LEDGER_ACCOUNT_UPDATED',
+  'LEDGER_ACCOUNT_DELETED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
 
 /** Loại đối tượng của một dòng nhật ký — cùng lý do "một nguồn" với `AUDIT_ACTIONS`. */
-export const AUDIT_ENTITY_TYPES = ['ORDER', 'INVOICE', 'PRODUCT', 'SKU', 'PAYMENT', 'ROLE', 'USER', 'INGREDIENT'] as const
+export const AUDIT_ENTITY_TYPES = [
+  'ORDER',
+  'INVOICE',
+  'PRODUCT',
+  'SKU',
+  'PAYMENT',
+  'ROLE',
+  'USER',
+  'INGREDIENT',
+  'LEDGER_ACCOUNT',
+] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]
   | 'CUSTOMER'

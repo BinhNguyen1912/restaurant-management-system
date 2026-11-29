@@ -1626,6 +1626,11 @@ enum AuditAction {
   TWO_FACTOR_DISABLED
   /// xoá 2FA của một tài khoản bởi NGƯỜI VẬN HÀNH khi người dùng mất thiết bị (npm run security:2fa-reset)
   TWO_FACTOR_RESET
+  /// đổi danh mục tài khoản kế toán (prod-readiness §M2 #6): loại tài khoản quyết định cách đọc
+  /// số dư của MỌI dòng đã ghi, nên thay đổi danh mục phải giải trình được
+  LEDGER_ACCOUNT_CREATED
+  LEDGER_ACCOUNT_UPDATED
+  LEDGER_ACCOUNT_DELETED
 }
 
 enum AuditEntityType {
@@ -1638,6 +1643,7 @@ enum AuditEntityType {
   USER
   INGREDIENT
   CUSTOMER
+  LEDGER_ACCOUNT
 }
 
 model AuditLog {
