@@ -45,7 +45,7 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | Unit test BE | **279 passed / 42 suite** |
 | E2E BE | 4 suite (`finance`, `inventory`, `stock-receipt`, `table-open`) — **52/52**, chạy lại sau mỗi đợt sửa auth (3 lần liên tiếp trên DB dựng lại từ đầu ở đợt trước); CI cũng xanh trên Postgres+Redis mới |
 | `npm audit --omit=dev` | BE: 35 lỗ hổng (1 critical) · FE: 18 (1 critical) |
-| Lỗi chặn production đã **sửa** | 34 (danh sách §0.1) |
+| Lỗi chặn production đã **sửa** | 36 (danh sách §0.1) |
 | Lỗi chặn production **còn lại** | 2 nhóm — 1 BLOCKER + 1 HIGH (danh sách §0.2) |
 
 > Số trong bảng trên là mốc **lúc lập kế hoạch**. Số đo lại mới nhất: §0.3.
@@ -88,6 +88,8 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | 32 | Không huỷ được **một món**, chỉ huỷ được cả đơn ⇒ "khách trả lại 1 đĩa" phải huỷ cả bill. Nay dòng bị huỷ **giữ nguyên** với `voidedAt/voidedById/voidReason` (không xoá, không trừ số lượng) để đối soát, hoàn kho đúng phần nguyên liệu của món đó, và mọi chỗ tính tiền lọc `voidedAt: null`. Kèm ba chỗ khác vẫn cộng tiền dòng đã huỷ: `redeemPoints` tính lại `subtotal` từ dòng món ⇒ **thu thừa** đúng phần vừa trả khách; `reports.revenueByItem`; `cogs.postOrderCogs` (giá vốn của món đã hoàn kho) | `shared-orders.repo.ts`, `orders.service.ts`, `customer.repo/service.ts`, `reports.repo.ts`, `cogs.service.ts`, `prisma/migrations/20261128140000_order_item_void_deposit_kind_invoice` | `invoice-void-item.e2e-spec.ts` (2 ca — đã chứng minh **đỏ** trên mã cũ: `subtotal` nhảy về 90.000) |
 | 33 | Cấp **phiếu tính tiền** (không phải hoá đơn điện tử): số phiếu `{mã chi nhánh}-{năm}-{000001}` cấp một lần cho mỗi đơn, header lấy từ chi nhánh (logo/tên/địa chỉ/ĐT/MST), FE in + tải HTML. Kèm hai lỗi hiển thị: cờ huỷ món bị Zod **cắt** ở response schema nên FE và trang khách không bao giờ thấy, và trang khách tự xem đơn vẫn cộng món đã huỷ vào tổng tiền | `src/routes/invoice/*`, `orders.model.ts`, `guest.model.ts`, `prisma/migrations/20261128141000_audit_order_item_void_invoice`, FE `order-list.tsx`, `order-statics.tsx`, `order-invoice-dialog.tsx`, `receipt-html.ts` | `item-void-schema.spec.ts` + e2e; nội dung tờ phiếu chạy thật 10/10 (thoát ký tự, giờ VN, VAT, tổng) |
 | 34 | `/audit-logs` trả **500**: `AuditLogResSchema.action` là enum zod **đóng** nhưng được chép tay song song với union TS ở `audit-log.service.ts`; hai danh sách lệch nhau **8 action đã có trong DB** (`POINTS_REDEEMED`, `CONSENT_RECORDED`, `CUSTOMER_ANONYMIZED`, `CUSTOMER_NOTE_UPDATED`, `TWO_FACTOR_ENABLED/DISABLED/RESET`, `LOGIN_LOCKED`) ⇒ chỉ một dòng như vậy là cả endpoint ném lỗi serialize, đúng lúc cần xem ai đã huỷ món. Nay `AUDIT_ACTIONS`/`AUDIT_ENTITY_TYPES` là nguồn duy nhất, model suy ra bằng `z.enum(...)` | `audit-log.service.ts`, `audit-log.model.ts`, FE `audit-log.schema.ts`, `audit-log-table.tsx` | `invoice-void-item.e2e-spec.ts` (`GET /audit-logs` — đỏ trước, xanh sau) |
+| 35 | FE **không gửi một header bảo vệ nào**: site khác nhúng iframe được, thiếu `nosniff`/HSTS/`Referrer-Policy`, không CSP. Nay `next.config.mjs` có `headers()` cho mọi route + `poweredByHeader: false`. `script-src` vẫn phải giữ `'unsafe-inline'` (Next 14 chèn script inline cho hydration — bỏ được chỉ khi chuyển nonce + middleware, mà nonce ép **mọi** trang thành dynamic render), nên CSP này chặn script ngoài/`eval`/`<object>`/đổi `<base>`/form ra ngoài/nhúng iframe, **không** chặn inline script. `connect-src`/`img-src` siết theo `NEXT_PUBLIC_URL` để không tự bắn chân khi deployment còn chạy http | FE `next.config.mjs`, FE `docs/deploy.md` | chạy thật `node server.js` (đúng đường production) rồi `curl -D -`: đủ 6 header, không còn `X-Powered-By`; ba nhánh `prod+https` / `prod+http` / `dev` cho CSP đúng như thiết kế |
+| 36 | Throttler khoá **theo IP**: nhiều người chung một IP (phòng kế toán, NAT nhà mạng) ăn chung xô 40 request/phút — quán đông là 429 hàng loạt, còn kẻ tấn công chỉ cần đổi IP là có xô mới. Nay đã đăng nhập thì khoá `user:<userId>` (guard chạy sau `AuthenticationGuard` nên `request.user` là người thật, không phải giá trị client tự khai); chỉ rơi về `ip:<IP client sau proxy>` khi chưa đăng nhập | `src/shared/guard/throttler-behind-proxy.guard.ts` | `throttler-behind-proxy.guard.spec.ts` (6 ca: chung IP vẫn khác xô, `userId=0` không rơi về IP, lấy IP client qua `X-Forwarded-For`) |
 
 ### 0.2 Còn lại, xếp theo mức chặn production
 
@@ -163,10 +165,11 @@ phân tán (M12); `npm audit` 35/18 lỗ hổng (M13). Tất cả nằm trong c�
 
 | Hạng mục | Kết quả | Cách đo |
 |---|---|---|
-| Unit test BE | **423 passed / 57 suite** | `npm run test` |
-| E2E BE | **142 passed / 13 suite** trên Postgres + Redis thật | `npm run test:e2e` |
+| Unit test BE | **429 passed / 58 suite** | `npm run test` |
+| E2E BE | **142 passed / 13 suite** trên Postgres + Redis thật | `npx jest --config ./test/jest-e2e.json --runInBand` — **phải có `--runInBand` như CI**: chạy song song trên cùng một DB thì suite này dọn dữ liệu của suite kia, đỏ ngẫu nhiên (đã gặp `finance` đỏ vì FK `LedgerEntry_branchId_fkey` lúc dọn chi nhánh, rồi `customer` đỏ vì `count()` tụt 9→6). Đúng cờ thì 142/142 |
 | `tsc --noEmit` BE · `eslint "src/**/*.ts"` | PASS · PASS (0 lỗi) | |
 | `tsc --noEmit` FE · `next build` | PASS · PASS | |
+| Header bảo vệ FE (§0.1 #35) | đủ 6 header trên `node server.js`, không còn `X-Powered-By` | `curl -s -D - http://localhost:PORT/` |
 | Migration trên DB trắng | `prisma migrate deploy` áp hết migration, không cần reset | DB mới tinh |
 | `npm audit --omit=dev` | BE 34 (0 critical · 21 high) · FE 18 (**1 critical** · 14 high) | |
 | `next 14.2.30` — 3 advisory RCE của Image Optimization | **Đã có biện pháp bù**, không nâng cấp vội: `next.config.mjs` chỉ bật `webp` (không avif), không đặt `dangerouslyAllowSVG`; advisory RCE thứ ba chỉ áp dụng khi chạy server **Windows**, còn image deploy là `node:20-bookworm-slim` (Linux). Bản vá đầy đủ là next ≥ 15.5.28, kéo theo React 19 — việc riêng, không gộp vào đợt tính năng | `next.config.mjs`, `Dockerfile` |
@@ -1039,11 +1042,12 @@ dữ liệu kế toán" khi bị kiểm tra.
 1. **`npm audit`**: xử lý hết critical/high có đường khai thác (BE 35, FE 18 hiện tại). Ưu tiên
    `axios`, `express`, `path-to-regexp`, `multer`, `ws`, `zod`, `jws`; ghi lại cái không nâng được và
    lý do (kèm biện pháp bù).
-2. **CSP + security headers** ở FE (hiện chưa có CSP) — cần trước khi bỏ `localStorage` để giảm hệ
-   quả XSS.
+2. **CSP + security headers** ở FE — **đã xong** (§0.1 #35): CSP, HSTS, `nosniff`,
+   `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `COOP`, `poweredByHeader: false`.
+   Việc còn lại không nằm ở CSP: XSS thật sự phải chặn ở React + server, CSP chỉ giới hạn thiệt hại.
 3. **Rate limit theo tài khoản** cho OTP/gửi lại mã — đã xong (§0.1 mục 31: 5 lượt gửi/15 phút cho
    một email, 5 lượt nhập sai cho một mã); đăng nhập đã có khoá tạm theo tài khoản (§0.1 mục 30).
-   Còn lại: chuyển throttler toàn cục từ khoá IP sang khoá user/chi nhánh.
+   Throttler toàn cục đã chuyển từ khoá IP sang khoá user — **đã xong** (§0.1 #36).
 4. **Rà `dangerouslySetInnerHTML`, log lộ token/PII**, `console.log` chứa payload thanh toán.
 5. **Quét bí mật**: `git log -p -- .env`; rotate toàn bộ key từng nằm trên máy dev
    (`ACCESS_TOKEN_SECRET`, `VNPAY_SECRET_KEY`, `RESEND_API_KEY`, Cloudinary).
