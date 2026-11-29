@@ -21,6 +21,21 @@ export type LedgerRow = {
   amount: Prisma.Decimal.Value
 }
 
+/**
+ * Snapshot giảm giá của ĐƠN đã thu tiền, khoá theo `Payment.id` — chính là `refId` của bút toán
+ * thu tiền (`ORDER_PAID_CASH` / `ORDER_PAID_VNPAY`).
+ *
+ * Sổ cái KHÔNG có dòng `DISCOUNT` (xem ADR 0002), nên cột giảm giá đọc thẳng từ đơn. Đọc từ đơn
+ * còn có lợi thế tính lại được cả những ngày đã qua: bút toán là append-only, không thể thêm dòng
+ * giảm giá vào bút toán cũ, nhưng đơn vẫn còn đó.
+ */
+export type OrderDiscountSnapshot = {
+  paymentId: number
+  discountTotal: Prisma.Decimal.Value
+  taxRate: Prisma.Decimal.Value
+  pricesIncludeTax: boolean
+}
+
 export type SummaryCell = {
   branchId: number
   /** yyyy-MM-dd theo timezone chi nhánh */
@@ -50,6 +65,30 @@ const PAYMENT_ACCOUNT: Record<string, string> = {
 
 const PAYMENT_REF_TYPES = new Set(Object.keys(PAYMENT_ACCOUNT))
 
+const d = (value: Prisma.Decimal.Value | null | undefined): Prisma.Decimal =>
+  value === null || value === undefined ? ZERO : new Prisma.Decimal(value)
+
+/**
+ * Giảm giá quy về DOANH THU THUẦN (bỏ phần VAT nằm trong số tiền đã giảm).
+ *
+ * Giá menu đã gồm VAT thì 100.000đ giảm giá thực chất chứa 7.407đ VAT, chỉ 92.593đ là doanh thu
+ * mất đi. Trừ nguyên 100.000đ thì `gross − discount` thấp hơn doanh thu thuần đúng phần VAT, còn
+ * cột "Giảm giá" thì báo cả tiền thuế của khách.
+ */
+export function netDiscount(snapshot: OrderDiscountSnapshot): Prisma.Decimal {
+  const discountTotal = d(snapshot.discountTotal)
+  if (!snapshot.pricesIncludeTax) return discountTotal
+  const rate = d(snapshot.taxRate)
+  if (rate.lessThanOrEqualTo(0)) return discountTotal
+  const vat = discountTotal.mul(rate).div(rate.add(100)).toDecimalPlaces(0)
+  return discountTotal.minus(vat)
+}
+
+/** `refId` của các bút toán thu tiền trong tập dòng — dùng để nạp snapshot giảm giá của đơn */
+export function paymentRefIds(rows: LedgerRow[]): number[] {
+  return [...new Set(rows.filter((row) => PAYMENT_REF_TYPES.has(row.refType)).map((row) => row.refId))]
+}
+
 const emptyCell = (branchId: number, date: string): SummaryCell => ({
   branchId,
   date,
@@ -77,12 +116,17 @@ const signed = (direction: 'DEBIT' | 'CREDIT', amount: Prisma.Decimal): Prisma.D
  *
  * Quy ước từng cột:
  * - `gross` = doanh thu món trước giảm giá = (Σ Có − Σ Nợ) REVENUE_FOOD + giảm giá
+ * - `discount` = giảm giá đã quy về doanh thu thuần: đọc từ snapshot của đơn, KHÔNG từ sổ
  * - `net`   = doanh thu thuần (đã trừ giảm giá và thuế) = doanh thu món + phí phục vụ
  * - `grandTotal` = tiền khách thực trả = net + tip + thuế + chênh lệch làm tròn
  * - `cashIn`/`vnpayIn` = tiền vào theo phương thức, đã trừ phần hoàn lại
  * - `refund` = phần doanh thu đã hoàn (dương)
  */
-export function aggregateSummaries(rows: LedgerRow[], timeZone = 'Asia/Ho_Chi_Minh'): SummaryCell[] {
+export function aggregateSummaries(
+  rows: LedgerRow[],
+  options: { discounts?: OrderDiscountSnapshot[]; timeZone?: string } = {},
+): SummaryCell[] {
+  const timeZone = options.timeZone ?? 'Asia/Ho_Chi_Minh'
   const cells = new Map<string, SummaryCell>()
   /** đếm đơn duy nhất theo (refType, refId) */
   const orders = new Map<string, Set<string>>()
@@ -146,6 +190,40 @@ export function aggregateSummaries(rows: LedgerRow[], timeZone = 'Asia/Ho_Chi_Mi
       const set = orders.get(orderKey) ?? new Set<string>()
       set.add(`${row.refType}:${row.refId}`)
       orders.set(orderKey, set)
+    }
+  }
+
+  /*
+   * Giảm giá: sổ cái không có dòng `DISCOUNT` (ADR 0002) nên đọc từ snapshot của đơn. Mỗi đơn —
+   * tức mỗi `refId` của bút toán thu tiền — chỉ cộng MỘT lần dù bút toán có nhiều dòng; bút toán
+   * hoàn tiền thì trả lại đúng phần giảm giá đó, nếu không `gross` của ngày hoàn vẫn treo giảm giá.
+   */
+  if (options.discounts && options.discounts.length > 0) {
+    const byPayment = new Map<number, OrderDiscountSnapshot[]>()
+    for (const snapshot of options.discounts) {
+      const list = byPayment.get(snapshot.paymentId) ?? []
+      list.push(snapshot)
+      byPayment.set(snapshot.paymentId, list)
+    }
+
+    const counted = new Set<string>()
+    for (const row of rows) {
+      const isRefund = row.refType === 'REFUND'
+      if (!isRefund && !PAYMENT_REF_TYPES.has(row.refType)) continue
+
+      const date = formatInTimeZone(row.occurredAt, timeZone, 'yyyy-MM-dd')
+      const cellKey = `${row.branchId}|${date}`
+      const dedupe = `${cellKey}|${row.refType}:${row.refId}`
+      if (counted.has(dedupe)) continue
+      counted.add(dedupe)
+
+      const snapshots = byPayment.get(row.refId)
+      const cell = cells.get(cellKey)
+      if (!snapshots || !cell) continue
+
+      let amount = ZERO
+      for (const snapshot of snapshots) amount = amount.add(netDiscount(snapshot))
+      cell.discount = isRefund ? cell.discount.minus(amount) : cell.discount.add(amount)
     }
   }
 

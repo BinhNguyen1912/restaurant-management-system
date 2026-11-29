@@ -79,6 +79,25 @@ describe('buildOrderLedgerLines', () => {
     expect(() => checkBalanced(lines)).not.toThrow()
   })
 
+  /**
+   * Mục M2 #3: tip là nợ phải trả nhân viên, không phải doanh thu của quán và cũng không phải
+   * "sai số làm tròn". Trước đây tip không được ghi dòng nào nên nó rơi vào `ROUNDING_ADJUSTMENT`
+   * — tài khoản mà M2 #4 chỉ cho phép lệch tối đa 1 đồng.
+   */
+  it('tip ghi Có TIP_PAYABLE, không rơi vào ROUNDING_ADJUSTMENT', () => {
+    const lines = buildOrderLedgerLines(
+      { grandTotal: 1050, subtotal: 1000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 74, tipAmount: 50, pricesIncludeTax: true },
+      'CASH',
+    )
+
+    const credit = (code: string) => String(lines.find((line) => line.accountCode === code)?.amount)
+    expect(credit('REVENUE_FOOD')).toBe('926') // 1.000 − 74 VAT
+    expect(credit('TAX_PAYABLE')).toBe('74')
+    expect(credit('TIP_PAYABLE')).toBe('50')
+    expect(lines.some((line) => line.accountCode === 'ROUNDING_ADJUSTMENT')).toBe(false)
+    expect(() => checkBalanced(lines)).not.toThrow()
+  })
+
   it('bút toán cũ không có cờ giá-đã-gồm-VAT: suy ra từ tổng, vẫn chia đúng nguồn', () => {
     // grandTotal = đúng tiền món + phí ⇒ giá đã gồm thuế
     const inclusive = buildOrderLedgerLines(

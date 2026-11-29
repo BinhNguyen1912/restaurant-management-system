@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { Injectable } from '@nestjs/common'
 import { PrismaService } from '@/shared/service/prisma.service'
-import { LedgerRow, SummaryCell } from '@/routes/reports/revenue-summary'
+import { LedgerRow, OrderDiscountSnapshot, SummaryCell } from '@/routes/reports/revenue-summary'
 
 /**
  * Đọc/ghi bảng projection `DailyBranchSummary`.
@@ -52,6 +52,26 @@ export class ReportsRepo {
       }
     }
     return rows
+  }
+
+  /**
+   * Snapshot giảm giá của các đơn thuộc tập payment đã thu tiền trong kỳ.
+   *
+   * Sổ cái không ghi dòng `DISCOUNT` (ADR 0002) nên cột giảm giá của báo cáo phải đọc từ đơn; đọc
+   * theo `paymentId` để bám đúng bút toán nào của đơn nào.
+   */
+  async orderDiscounts(paymentIds: number[]): Promise<OrderDiscountSnapshot[]> {
+    if (paymentIds.length === 0) return []
+    const orders = await this.prismaService.order.findMany({
+      where: { paymentId: { in: paymentIds } },
+      select: { paymentId: true, discountTotal: true, taxRate: true, pricesIncludeTax: true },
+    })
+    return orders.map((order) => ({
+      paymentId: order.paymentId,
+      discountTotal: order.discountTotal,
+      taxRate: order.taxRate,
+      pricesIncludeTax: order.pricesIncludeTax,
+    }))
   }
 
   async upsertMany(cells: SummaryCell[], currency = 'VND') {
