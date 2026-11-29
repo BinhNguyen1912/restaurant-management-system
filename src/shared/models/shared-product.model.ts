@@ -68,6 +68,11 @@ export const ProductSchema = z.object({
   }),
   publishedAt: z.coerce.date().nullable(),
   images: z.array(z.string()),
+  /**
+   * VAT (%) riêng của món — `null` = theo mức của chi nhánh (bia/rượu 10%, đồ ăn 8%).
+   * `optional()` để chỗ nào chỉ `select` vài cột sản phẩm vẫn serialize được.
+   */
+  taxRate: moneyOutputSchema.nullable().optional(),
   createdById: z.number().nullable(),
   updatedById: z.number().nullable(),
   deletedById: z.number().nullable(),
@@ -87,6 +92,11 @@ export const ProductSKUSnapshotSchema = z.object({
   productId: z.number().nullable(),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /**
+   * VAT (%) SNAPSHOT của dòng món lúc gọi — `null` = dòng của đơn cũ, tính theo `Order.taxRate`.
+   * FE in phiếu dùng số này để ghi "VAT 10%" bên cạnh món.
+   */
+  taxRate: moneyOutputSchema.nullable().optional(),
   /** Huỷ món: dòng vẫn nằm trong đơn để đối soát nhưng không tính tiền */
   voidedAt: z.coerce.date().nullable(),
   voidedById: z.number().nullable(),

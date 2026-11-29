@@ -224,6 +224,23 @@ export const ProductNameInputSchema = z
   .min(2, 'Tên món phải có ít nhất 2 ký tự')
   .max(100, 'Tên món tối đa 100 ký tự')
 
+/**
+ * VAT (%) của MÓN — bỏ trống thì dùng mức của chi nhánh, `null` (hoặc chuỗi rỗng) là XOÁ mức riêng
+ * để quay về mức chi nhánh.
+ *
+ * Mức thuế là thuộc tính của LOẠI HÀNG: bia/rượu 10%, đồ ăn 8%. Khai theo món là cách duy nhất để
+ * một đơn gọi bia và cơm ra đúng thuế của từng thứ.
+ */
+export const ProductTaxRateInputSchema = z
+  .preprocess(
+    // `z.coerce.number()` biến `null` thành 0 — set thuế về 0% thay vì "theo chi nhánh". Chặn trước.
+    (value) => (value === null || value === '' ? null : value),
+    z.coerce.number().min(0, 'VAT không âm').max(100, 'VAT tối đa 100%').nullable(),
+  )
+  // lưu 2 chữ số thập phân như cột Decimal(5,2)
+  .transform((value) => (value === null ? null : Math.round(value * 100) / 100))
+  .optional()
+
 /** Ảnh sản phẩm: phải là URL http(s) thật (chặn blob: do upload thất bại nhưng vẫn gửi lên) */
 /**
  * Ảnh sản phẩm.
@@ -262,6 +279,8 @@ export const UpdateProductBodySchema = ProductSchema.pick({
     images: ProductImagesInputSchema,
     // Update: mô tả không bắt buộc — không gửi thì giữ nguyên mô tả cũ
     description: z.string().trim().max(500, 'Mô tả tối đa 500 ký tự').optional(),
+    // Mức thuế riêng của món (bia 10%); không gửi = giữ nguyên, null = quay về mức chi nhánh
+    taxRate: ProductTaxRateInputSchema,
     categories: z.array(z.coerce.number().int().positive()),
     skus: z.array(UpsertSKUBodySchema),
   })
@@ -333,6 +352,8 @@ export const CreateProductBodySchema = ProductSchema.pick({
     name: ProductNameInputSchema,
     images: ProductImagesInputSchema,
     description: ProductDescriptionInputSchema,
+    // Mức thuế riêng của món (bia 10%); bỏ trống = theo chi nhánh
+    taxRate: ProductTaxRateInputSchema,
     categories: z.array(z.coerce.number().int().positive()),
     skus: z.array(UpsertSKUBodySchema),
   })

@@ -46,6 +46,8 @@ export const OrderItemSchema = z.object({
   productTranslations: z.array(z.any()),
   quantity: z.number(),
   skuPrice: moneyOutputSchema,
+  /** VAT (%) snapshot của dòng món — `null` = theo mức của đơn (`Order.taxRate`) */
+  taxRate: moneyOutputSchema.nullable().optional(),
   /** huỷ món tại dòng (xem ProductSKUSnapshot.voidedAt) — thiếu ở đây là FE không biết dòng đã huỷ */
   voidedAt: z.coerce.date().nullable().optional(),
   voidedById: z.number().nullable().optional(),
