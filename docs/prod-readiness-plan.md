@@ -98,6 +98,8 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | 42 | **VAT trích sai nguồn**: giá menu đã gồm VAT mà có phí phục vụ thì toàn bộ thuế bị trừ vào doanh thu **món** — `REVENUE_FOOD` hụt đúng phần VAT của phí, `SERVICE_CHARGE` ghi khống phần đó (1.000 đ + phí 10% + VAT 8%: sổ ghi doanh thu món 919 đ thay vì 926 đ, phí 100 đ thay vì 93 đ). Nay `splitTaxByBase` chia thuế theo tỉ lệ **nguồn** và dồn phần dư làm tròn về phí, nên `goodsVat + serviceVat` luôn bằng `taxTotal` — báo cáo đọc lại từ sổ cái nên sổ và báo cáo cùng đúng. Bút toán cũ không có cờ `pricesIncludeTax` thì suy ra từ `grandTotal` (đã gồm thuế hay cộng thêm) nên dữ liệu backfill vẫn ghi đúng | `order-money.ts` (`splitTaxByBase`), `order-ledger-lines.ts`, `orders.repo.ts`, `vnpay.service.ts` | `order-money.spec` + `order-ledger-lines.spec` (gồm thuế / cộng thêm / đơn cũ suy ra), `finance.e2e-spec` ca số dư sổ cái; 433 unit · 175 e2e / 17 suite |
 | 43 | **Cột "Giảm giá"/"Tip" của báo cáo luôn 0 và `gross` hụt đúng phần VAT**: sổ cái không ghi dòng `DISCOUNT`, tip cũng không có dòng nào nên chui vào `ROUNDING_ADJUSTMENT` (tài khoản chỉ được lệch ≤ 1đ). Nay giảm giá đọc từ `Order.discountTotal` snapshot và quy về doanh thu **thuần** (100 đ giảm, VAT 8% đã gồm trong giá ⇒ cột ghi 93 đ), `gross` = doanh thu món + giảm giá, tip ghi Có `TIP_PAYABLE`, bút toán hoàn tiền trả lại cả phần giảm giá. Chọn đọc từ đơn thay vì ghi dòng `DISCOUNT` vì bút toán là append-only: ghi vào sổ thì báo cáo quá khứ sai vĩnh viễn, còn đọc từ đơn thì `recompute` sửa được cả ngày cũ (ADR 0002) | `src/routes/reports/revenue-summary.ts`, `reports.repo.ts`, `reports.service.ts`, `src/shared/service/order-ledger-lines.ts`, `docs/adr/0002-giam-gia-tip-tren-bao-cao.md` | `revenue-summary.spec` (4 ca: thuần, chưa gồm VAT, hoàn tiền, không cộng trùng), `order-ledger-lines.spec` (tip), `finance.e2e-spec` (đơn có voucher → báo cáo); 438 unit · 176 e2e / 17 suite |
 | 44 | **`ROUNDING_ADJUSTMENT` nuốt lệch lớn**: đơn có tổng không khớp phần cấu thành vẫn ghi sổ "cân" bằng cách đẩy toàn bộ chênh lệch vào tài khoản làm tròn — doanh thu bị bịa/giấu mà không ai thấy. Nay chỉ cho lệch ≤ 1đ (đúng sai số đồng của VND); lớn hơn ném `Error.LedgerRoundingTooLarge`, transaction cuộn lại, đơn vẫn `PENDING`, **không** bút toán nào được ghi. Dòng `amount = 0` cũng không sinh (DB cấm `amount > 0`). Hai lớp chặn khác vẫn giữ: đối chiếu số tiền payment trước, rồi mới tới sổ. | `order-ledger-lines.ts` | `order-ledger-lines.spec` (lệch 1đ ghi / lệch 19.000đ ném), `finance.e2e-spec` (sửa `discountTotal` của đơn rồi thu tiền → 400 + không có bút toán); 438 unit · 177 e2e / 17 suite |
+| 45 | **Rào append-only ở DB có thật, nhưng đường dọn test đi xuyên qua nó — và đi xuyên thất bại trong im lặng**: trigger từ migration `20261127000000` chặn UPDATE/DELETE trên `LedgerEntry`/`LedgerLine`/`AuditLog`, còn `finance.e2e-spec` vẫn xoá thẳng bằng `deleteMany`; `attempt()` chỉ `console.warn` nên **11 chỗ dọn dẹp hỏng mỗi lượt chạy** và DB dùng chung tích bút toán + nhật ký (bảng cân sổ toàn cục đỏ dần: 2 bút toán nháp lệch còn lại từ chính các lần chạy trước). Nay `test/helpers/purge-append-only.ts` mở cờ `app.allow_ledger_delete` **trong đúng transaction** (`SET LOCAL` chỉ có tác dụng trên connection đang mở, mà Prisma dùng pool) và 11 chỗ đó đi qua helper. Kèm theo: `ledger_entry_guard` khoá luôn **nội dung** bút toán (chi nhánh, `refType`/`refId`, khoá idempotency, `requestHash`, `currency`, `occurredAt`, `reversalOfId`) — trước đó một bút toán DRAFT vẫn sửa được `refId` rồi POSTED, tức bút toán của sự kiện này có thể trỏ sang đơn khác mà vẫn "hợp lệ" ở tầng DB | `test/helpers/purge-append-only.ts`, `test/finance.e2e-spec.ts`, migration `20261129150000_ledger_entry_content_lock` | `test/ledger-append-only.e2e-spec.ts` (6 ca: POSTED không sửa/xoá được cả bút toán lẫn dòng, DRAFT không đổi nội dung rồi POSTED, thu tiền thật vẫn qua rào, `AuditLog` không sửa được, cờ chỉ mở trong transaction tự nguyện) + `finance.e2e-spec` sạch cảnh báo dọn dẹp |
+| 46 | **`PrismaService` không trả connection khi app đóng**: thiếu `onModuleDestroy` nên `app.close()` chỉ đóng HTTP server, pool Prisma (mặc định `số_core × 2 + 1`, máy 8 core = 17) nằm lại tới khi tiến trình chết. Chạy e2e tuần tự — đúng cách CI chạy (`--runInBand`) — thì 19 suite × 17 connection vượt `max_connections` = 100 và cả lượt chạy chết với "too many clients already", một lỗi không nói gì về code đang sai ở đâu (nó giết cả `order-detail-money` lẫn `customer-anonymize` khi vừa thêm 2 spec) | `src/shared/service/prisma.service.ts` | e2e tuần tự 19 suite / 188 test xanh liên tục sau khi sửa; trước đó tái hiện được bằng 2 suite đỏ vì hết connection |
 
 ### 0.2 Còn lại, xếp theo mức chặn production
 
@@ -360,7 +362,11 @@ hoàn 100%; huỷ 2 lần chỉ sinh 1 bút toán đảo (`idempotencyKey` + `re
    Chặn ngay trong `buildOrderLedgerLines` — nơi duy nhất sinh dòng làm tròn — nên mọi đường thu
    tiền (tiền mặt, VNPay, tất toán cọc) cùng một luật. Test: lệch 1đ vẫn ghi và bút toán cân, lệch
    19.000đ ném; e2e sửa `discountTotal` của đơn rồi thu tiền ⇒ 400, đơn vẫn `PENDING`, 0 bút toán.
-5. **Bất biến ở tầng DB** (bắt buộc cho pháp lý):
+5. **ĐÃ ĐÓNG (§0.1 #45) — Bất biến ở tầng DB** (bắt buộc cho pháp lý). Trigger đã dựng từ trước
+   (migration `20261127000000_ledger_append_only`, kèm cờ `app.allow_ledger_delete` cho script dọn
+   seed); phần còn hở đã đóng: khoá cả **nội dung** của bút toán DRAFT
+   (migration `20261129150000_ledger_entry_content_lock`) và nối lại đường dọn test qua cờ — trước
+   đó 11 chỗ dọn dẹp hỏng trong im lặng. SQL dưới đây là bản gốc của đặc tả:
 
 ```sql
 -- migration: ledger_append_only
@@ -386,9 +392,16 @@ REVOKE UPDATE, DELETE ON "LedgerLine", "AuditLog" FROM app_rw;
 ```
 
 Test: `UPDATE "LedgerLine" SET amount = 0` phải ném lỗi; posting `DRAFT → POSTED` vẫn chạy.
+→ đã có trong `test/ledger-append-only.e2e-spec.ts` (6 ca, gồm cả ca cờ dọn dẹp chỉ mở trong
+transaction tự nguyện).
 
-6. **Bất biến tài khoản**: đổi `type` của tài khoản đã có bút toán ⇒ 400 (chỉ cho đổi `name`), ghi
-   `AuditLog` mọi thay đổi.
+6. **ĐÃ ĐÓNG (§0.1 #45, migration `20261129140000_audit_ledger_account`) — Bất biến tài khoản**:
+   đổi `type` của tài khoản đã có bút toán ⇒ 400 (chỉ cho đổi `name`), ghi `AuditLog` mọi thay đổi
+   (`LEDGER_ACCOUNT_CREATED/UPDATED/DELETED`; before/after chỉ chứa **trường đã đổi**, PUT không đổi
+   gì thì không ghi dòng rỗng). Lý do phải khoá: `type` quyết định chiều số dư và cách lên báo cáo
+   của MỌI dòng đã ghi, nên đổi nó là viết lại sổ — trong khi một câu UPDATE không để lại dấu vết
+   nào. Test: `ledger-account.service.spec` (9 ca) + `test/ledger-account.e2e-spec.ts` (5 ca, gồm
+   `/audit-logs` đọc được action mới).
 
 **Nghiệp vụ VN**: tiền luôn `Decimal`, làm tròn về **đồng**; thuế/phí snapshot vào đơn
 (`Order.taxRate`, `serviceChargeRate`) để đổi cấu hình không làm sai đơn cũ; sổ sai thì ghi **bút
