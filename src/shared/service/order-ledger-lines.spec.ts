@@ -48,6 +48,54 @@ describe('buildOrderLedgerLines', () => {
     expect(() => checkBalanced(lines)).not.toThrow()
   })
 
+  /**
+   * Mục M2 #2 của kế hoạch: VAT đã gồm trong giá + có phí phục vụ thì thuế nằm rải trong CẢ hai
+   * khoản. Gom hết vào tiền món làm doanh thu món hụt đúng phần VAT của phí, còn `SERVICE_CHARGE`
+   * ghi khống phần đó — báo cáo lãi lỗ đọc sai cơ cấu doanh thu.
+   */
+  it('VAT đã gồm trong giá + có phí: chia thuế theo nguồn, không dồn lên tiền món', () => {
+    const lines = buildOrderLedgerLines(
+      { grandTotal: 1100, subtotal: 1000, discountTotal: 0, serviceChargeAmount: 100, taxTotal: 81, pricesIncludeTax: true },
+      'CASH',
+    )
+
+    const credit = (code: string) => String(lines.find((line) => line.accountCode === code)?.amount)
+    expect(credit('REVENUE_FOOD')).toBe('926') // 1.000 − 74 (VAT của món)
+    expect(credit('SERVICE_CHARGE')).toBe('93') // 100 − 7 (VAT của phí)
+    expect(credit('TAX_PAYABLE')).toBe('81')
+    expect(() => checkBalanced(lines)).not.toThrow()
+  })
+
+  it('VAT cộng lên trên: doanh thu món và phí giữ nguyên, thuế ghi riêng', () => {
+    const lines = buildOrderLedgerLines(
+      { grandTotal: 1188, subtotal: 1000, discountTotal: 0, serviceChargeAmount: 100, taxTotal: 88, pricesIncludeTax: false },
+      'CASH',
+    )
+
+    const credit = (code: string) => String(lines.find((line) => line.accountCode === code)?.amount)
+    expect(credit('REVENUE_FOOD')).toBe('1000')
+    expect(credit('SERVICE_CHARGE')).toBe('100')
+    expect(credit('TAX_PAYABLE')).toBe('88')
+    expect(() => checkBalanced(lines)).not.toThrow()
+  })
+
+  it('bút toán cũ không có cờ giá-đã-gồm-VAT: suy ra từ tổng, vẫn chia đúng nguồn', () => {
+    // grandTotal = đúng tiền món + phí ⇒ giá đã gồm thuế
+    const inclusive = buildOrderLedgerLines(
+      { grandTotal: 1100, subtotal: 1000, discountTotal: 0, serviceChargeAmount: 100, taxTotal: 81 },
+      'CASH',
+    )
+    expect(String(inclusive.find((line) => line.accountCode === 'REVENUE_FOOD')?.amount)).toBe('926')
+
+    // grandTotal = tiền món + phí + thuế ⇒ thuế cộng lên trên
+    const exclusive = buildOrderLedgerLines(
+      { grandTotal: 1188, subtotal: 1000, discountTotal: 0, serviceChargeAmount: 100, taxTotal: 88 },
+      'CASH',
+    )
+    expect(String(exclusive.find((line) => line.accountCode === 'REVENUE_FOOD')?.amount)).toBe('1000')
+    expect(() => checkBalanced(exclusive)).not.toThrow()
+  })
+
   it('đơn cũ backfill lệch: chênh lệch vào ROUNDING_ADJUSTMENT, bút toán vẫn cân', () => {
     // grandTotal = 114000 nhưng subtotal cũng 114000 và không có phí -> cân tự nhiên
     const balanced = buildOrderLedgerLines(

@@ -121,7 +121,7 @@ describe('computeOrderMoney — VAT', () => {
     expect(money.grandTotal.toFixed(2)).toBe('102060.00')
   })
 
-  it('VAT trích ra khi giá đã gồm: vẫn cân với phí phục vụ', () => {
+  it('VAT trích ra khi giá đã gồm: chia thuế về đúng nguồn (món / phí phục vụ)', () => {
     const money = computeOrderMoney({
       lines: [{ price: 100_000, quantity: 1 }],
       serviceChargeRate: 5,
@@ -131,7 +131,23 @@ describe('computeOrderMoney — VAT', () => {
     // bill 105.000 đã gồm VAT 10% -> thuế = 105.000/110*10 = 9.545,45 -> làm tròn 9.545 đồng
     expect(money.grandTotal.toFixed(2)).toBe('105000.00')
     expect(money.taxTotal.toFixed(2)).toBe('9545.00')
-    expect(money.revenue.add(money.serviceChargeAmount).add(money.taxTotal).toFixed(2)).toBe('105000.00')
+    // VAT của phí phục vụ KHÔNG được trừ vào doanh thu món
+    expect(money.revenue.add(money.serviceNet).add(money.taxTotal).toFixed(2)).toBe('105000.00')
+  })
+
+  it('giá đã gồm VAT + có phí: doanh thu món và phí đều đã trừ phần VAT của chính nó', () => {
+    const money = computeOrderMoney({
+      lines: [{ price: 100_000, quantity: 1 }],
+      serviceChargeRate: 10,
+      taxRate: 8,
+      pricesIncludeTax: true,
+    })
+    // bill 110.000 đã gồm VAT 8% -> thuế 8.148; chia theo nguồn: món 7.407, phí 741
+    expect(money.grandTotal.toString()).toBe('110000')
+    expect(money.taxTotal.toString()).toBe('8148')
+    expect(money.revenue.toString()).toBe('92593')
+    expect(money.serviceNet.toString()).toBe('9259')
+    expect(money.revenue.add(money.serviceNet).add(money.taxTotal).toString()).toBe('110000')
   })
 
   it('taxRate = 0 -> không có thuế (chi nhánh chưa cấu hình)', () => {

@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client'
 
+import { splitTaxByBase } from '@/shared/service/order-money'
+
 /** Tiền của 1 đơn đã bóc tách (ADR 0001 D6). tip luôn 0 — khoan làm. */
 export type OrderMoneyParts = {
   grandTotal: Prisma.Decimal.Value
@@ -9,10 +11,10 @@ export type OrderMoneyParts = {
   taxTotal: Prisma.Decimal.Value
   tipAmount?: Prisma.Decimal.Value
   /**
-   * Doanh thu thuần (đã trừ VAT) khi giá menu ĐÃ gồm thuế — `computeOrderMoney` trả về.
-   * Không truyền thì suy ra: grandTotal − phí − thuế (đúng cho cả 2 kiểu giá).
+   * Giá menu đã gồm VAT chưa — lấy từ `Order.pricesIncludeTax` (cột snapshot của đơn).
+   * Không truyền (bút toán cũ, dữ liệu backfill) thì suy ra từ `grandTotal`.
    */
-  revenue?: Prisma.Decimal.Value
+  pricesIncludeTax?: boolean
 }
 
 export type LedgerLineSpec = {
@@ -38,8 +40,8 @@ const d = (value: Prisma.Decimal.Value | undefined | null): Prisma.Decimal =>
  * Quy tắc (ADR 0001 D6):
  * - Nợ tiền (CASH / VNPAY_CLEARING) = `grandTotal` trừ phần cọc đã dùng — đúng số tiền khách trả tại quầy
  * - Nợ `DEPOSIT_LIABILITY` = phần cọc đã nhận trước đó, nay mới thành doanh thu
- * - Có doanh thu món = subtotal − discount
- * - Có phí phục vụ, thuế (nếu > 0)
+ * - Có doanh thu món = (subtotal − discount) − phần VAT nằm trong tiền món
+ * - Có phí phục vụ = phí − phần VAT nằm trong phí (khi giá menu đã gồm thuế)
  * - Phần chênh còn lại (dữ liệu cũ backfill, làm tròn) ghi vào `ROUNDING_ADJUSTMENT`
  *   để bút toán LUÔN cân — thà lộ ra 1 dòng chênh còn hơn ghi sổ lệch.
  * - Tip không ghi sổ (khoan làm).
@@ -67,16 +69,23 @@ export function buildOrderLedgerLines(
   const tax = d(parts.taxTotal)
   const tip = d(parts.tipAmount)
 
-  // Doanh thu KHÔNG gồm VAT: caller truyền `revenue` (computeOrderMoney đã trừ thuế khi giá
-  // menu đã gồm VAT). Không truyền thì suy ra subtotal − discount như cũ, phần lệch còn lại đi
-  // vào ROUNDING_ADJUSTMENT để bút toán luôn cân.
-  const revenue =
-    parts.revenue !== undefined && parts.revenue !== null
-      ? d(parts.revenue)
-      : d(parts.subtotal).minus(d(parts.discountTotal))
+  // Doanh thu KHÔNG gồm VAT. Khi giá menu đã gồm thuế, VAT nằm rải trong cả tiền món và phí
+  // phục vụ (phí phục vụ cũng chịu VAT) — phải chia thuế về đúng nguồn, nếu không doanh thu món
+  // bị trừ cả phần VAT của phí, còn `SERVICE_CHARGE` thì ghi khống đúng phần đó.
+  const goodsBase = Prisma.Decimal.max(d(parts.subtotal).minus(d(parts.discountTotal)), ZERO)
+  const billBeforeTax = goodsBase.add(service)
+  // Đơn tạo trước khi có cột `pricesIncludeTax`: suy ra từ tổng — giá đã gồm thuế thì
+  // grandTotal đúng bằng tiền món + phí, chưa gồm thì đã cộng thêm thuế.
+  const pricesIncludeTax = parts.pricesIncludeTax ?? grandTotal.minus(tip).equals(billBeforeTax)
+  const { goodsVat, serviceVat } = pricesIncludeTax
+    ? splitTaxByBase(goodsBase, service, tax)
+    : { goodsVat: ZERO, serviceVat: ZERO }
+
+  const revenue = goodsBase.minus(goodsVat)
+  const serviceNet = service.minus(serviceVat)
   if (revenue.greaterThan(0)) lines.push({ accountCode: 'REVENUE_FOOD', direction: 'CREDIT', amount: revenue })
 
-  if (service.greaterThan(0)) lines.push({ accountCode: 'SERVICE_CHARGE', direction: 'CREDIT', amount: service })
+  if (serviceNet.greaterThan(0)) lines.push({ accountCode: 'SERVICE_CHARGE', direction: 'CREDIT', amount: serviceNet })
 
   if (tax.greaterThan(0)) lines.push({ accountCode: 'TAX_PAYABLE', direction: 'CREDIT', amount: tax })
 

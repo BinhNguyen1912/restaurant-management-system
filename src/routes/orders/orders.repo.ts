@@ -315,11 +315,10 @@ export class OrdersRepo {
             discountTotal: order.discountTotal,
             serviceChargeAmount: order.serviceChargeAmount,
             taxTotal: order.taxTotal,
-            // Doanh thu thuần: trừ thuế ra khi giá menu đã gồm VAT
-            revenue: new Prisma.Decimal(order.grandTotal)
-              .minus(order.serviceChargeAmount)
-              .minus(order.taxTotal)
-              .minus(order.tipAmount),
+            tipAmount: order.tipAmount,
+            // Giá menu đã gồm VAT chưa là SNAPSHOT của đơn: đổi cấu hình chi nhánh sau khi đơn
+            // tạo không được làm đổi cách ghi sổ của đơn đó.
+            pricesIncludeTax: order.pricesIncludeTax,
           },
           'CASH',
           { depositSettled: settled },
