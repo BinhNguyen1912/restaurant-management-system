@@ -26,6 +26,8 @@ import { PrismaService } from '@/shared/service/prisma.service'
  */
 export const AUDIT_ACTIONS = [
   'ORDER_CANCELLED',
+  // khách đổi bàn: chỗ ngồi đổi nhưng tiền của đơn không đổi — vẫn phải biết ai chuyển, từ bàn nào
+  'ORDER_TABLE_TRANSFERRED',
   // huỷ MỘT MÓN của đơn đang mở (khác huỷ cả đơn): động vào tiền của hoá đơn nên phải có dấu
   'ORDER_ITEM_VOIDED',
   'ORDER_DISCOUNT_CHANGED',

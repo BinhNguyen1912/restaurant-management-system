@@ -114,6 +114,22 @@ export const UpdateOrderResSchema = z.object({
   order: OrderResSchema,
   socketId: z.string(),
 })
+
+/**
+ * Kết quả chuyển bàn.
+ *
+ * Không dùng `UpdateOrderResSchema`: `OrderResSchema` không khai báo `tableNode`, nên
+ * `@ZodSerializerDto` cắt mất bàn và FE không biết đơn đã sang bàn nào. Trả đúng thứ cần biết,
+ * kèm `fromTableReleased` để thu ngân biết bàn cũ đã trống hay còn khách.
+ */
+export const TransferOrderTableResSchema = z.object({
+  orderId: z.number(),
+  tableNodeId: z.number(),
+  tableName: z.string(),
+  fromTableReleased: z.boolean(),
+  socketId: z.string(),
+})
+export type TransferOrderTableResType = z.infer<typeof TransferOrderTableResSchema>
 export type OrderType = z.infer<typeof OrderSchema>
 export type OrderResType = z.infer<typeof OrderResSchema>
 // export type GuestCreateNewOrder = z.infer<typeof GuestCreateNewOrderSchema>

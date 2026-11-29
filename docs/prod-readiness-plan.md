@@ -91,6 +91,7 @@ Tài liệu này là **kế hoạch làm việc**, không phải báo cáo kiể
 | 35 | FE **không gửi một header bảo vệ nào**: site khác nhúng iframe được, thiếu `nosniff`/HSTS/`Referrer-Policy`, không CSP. Nay `next.config.mjs` có `headers()` cho mọi route + `poweredByHeader: false`. `script-src` vẫn phải giữ `'unsafe-inline'` (Next 14 chèn script inline cho hydration — bỏ được chỉ khi chuyển nonce + middleware, mà nonce ép **mọi** trang thành dynamic render), nên CSP này chặn script ngoài/`eval`/`<object>`/đổi `<base>`/form ra ngoài/nhúng iframe, **không** chặn inline script. `connect-src`/`img-src` siết theo `NEXT_PUBLIC_URL` để không tự bắn chân khi deployment còn chạy http | FE `next.config.mjs`, FE `docs/deploy.md` | chạy thật `node server.js` (đúng đường production) rồi `curl -D -`: đủ 7 header, không còn `X-Powered-By`; ba nhánh `prod+https` / `prod+http` / `dev` cho CSP đúng như thiết kế |
 | 36 | Throttler khoá **theo IP**: nhiều người chung một IP (phòng kế toán, NAT nhà mạng) ăn chung xô 40 request/phút — quán đông là 429 hàng loạt, còn kẻ tấn công chỉ cần đổi IP là có xô mới. Nay đã đăng nhập thì khoá `user:<userId>` (guard chạy sau `AuthenticationGuard` nên `request.user` là người thật, không phải giá trị client tự khai); chỉ rơi về `ip:<IP client sau proxy>` khi chưa đăng nhập | `src/shared/guard/throttler-behind-proxy.guard.ts` | `throttler-behind-proxy.guard.spec.ts` (6 ca: chung IP vẫn khác xô, `userId=0` không rơi về IP, lấy IP client qua `X-Forwarded-For`) |
 | 37 | BE `npm audit --omit=dev`: **34 lỗ hổng / 21 high**; `bull` (kéo theo bởi `@nestjs/bull`) là gói **không có bản vá**, mà `reminder-cron.service.ts` là chỗ duy nhất còn dùng nó trong khi queue thật là bullmq. Nay: gỡ `@nestjs/bull` + `bull`, nâng `zod`/`axios`/`lodash`/`moment`, thêm `overrides` cho `express`/`body-parser`/`qs`/`path-to-regexp`/`multer`/`ws`/`jws`/… → **14 lỗ hổng / 7 high / 0 critical**, phần còn lại ghi rõ vì sao chưa chạm được (Nest 12, Prisma 7, pattern không đến từ request) | `package.json`, `src/job/reminder-cron.service.ts`, `docs/dependency-audit.md` | `tsc` · `eslint src` · 429 unit · 142 e2e `--runInBand` · `nest build`; riêng `multer` 1→2 phải probe tay 5 ca vì e2e **không có** test upload — 5/5 pass |
+| 38 | Không có đường **chuyển bàn**: khách xin đổi bàn thì phải "huỷ đơn + tạo lại", mất phần đã báo bếp và hoá đơn cũ vẫn nằm trong sổ. Nay `POST /orders/:id/transfer-table` chỉ đổi **chỗ ngồi**, tiền của đơn không đổi. Bất biến: bàn đích phải **cùng chi nhánh**, đang trống, chưa đặt trước; bị chiếm bằng `updateMany` có điều kiện trong WHERE nên hai thu ngân chuyển cùng lúc về một bàn thì **đúng một người thắng**; phiên QR của khách **đi theo đơn**; bàn cũ chỉ trả về trống khi không còn đơn sống (kể cả `COMPLETED` chưa thu — nếu không, chuyển bàn thành đường vòng qua `closeTable`) và không còn khách nào; đơn đã thu tiền/đã huỷ/không gắn bàn thì không chuyển. Audit `ORDER_TABLE_TRANSFERRED` (bàn cũ → bàn mới, có lý do) ghi trong cùng transaction | `src/shared/shared-repository/shared-orders.repo.ts`, `src/routes/orders/*`, migration `20261129020000_audit_order_table_transferred` | `test/order-transfer-table.e2e-spec.ts` (14 ca: happy path + tiền/bàn cũ/khách/audit, bàn cũ còn đơn hoặc còn khách ⇒ không đóng, bàn đích bận 409 · đặt trước · hỏng · cùng bàn, đơn PAID/CANCELLED/không bàn, bàn chi nhánh khác, thu ngân chi nhánh khác, 2 thu ngân song song ⇒ `[201, 409]`, `/audit-logs` vẫn đọc được) |
 
 ### 0.2 Còn lại, xếp theo mức chặn production
 
@@ -485,9 +486,15 @@ Test parameterized toàn bộ cặp `(from,to)`: chỉ cặp trong bảng trả 
    commit** (outbox hoặc `.then()`), tránh "nhân viên thấy đơn mà khách nhận lỗi" và job chạy
    trước khi đơn tồn tại.
 
-**Nghiệp vụ VN**: thu ngân cần **chuyển bàn / gộp đơn / tách bill** (hiện chưa có). Nếu chưa làm
-trong đợt này, phải ghi rõ trong tài liệu đào tạo: "chuyển bàn = huỷ + tạo lại" và chặn khi đơn đã
-in bếp.
+**Nghiệp vụ VN**: thu ngân cần **chuyển bàn / gộp đơn / tách bill**.
+
+- **Chuyển bàn — đã có** (`POST /orders/:id/transfer-table`, §0.1 #38). Trước đây phải "huỷ đơn +
+  tạo lại": mất phần đã báo bếp, hoá đơn cũ nằm lại trong sổ. Nay chỉ đổi **chỗ ngồi**, tiền của
+  đơn không đổi. Bàn đích phải cùng chi nhánh + đang trống + chưa đặt trước, và bị chiếm bằng
+  câu `updateMany` có điều kiện nên hai thu ngân chuyển cùng lúc thì đúng một người thắng. Bàn cũ
+  chỉ trả về trống khi không còn đơn sống (kể cả `COMPLETED` chưa thu) và không còn khách nào.
+- **Gộp đơn / tách bill — CHƯA có.** Tài liệu đào tạo phải ghi rõ: gộp hai bàn = chuyển hết đơn về
+  một bàn rồi thu một lần; tách bill chưa hỗ trợ (phải tách bằng đơn riêng ngay từ lúc gọi món).
 
 **Đo lường**: E2E kịch bản "đặt 3 món → thêm 2 → bớt 1 → in bill → thu tiền → huỷ 1 món" kiểm
 `grandTotal`, `Payment.amount`, bút toán, tồn kho ở từng bước.

@@ -1587,6 +1587,8 @@ model ReconciliationItem {
 /// CHỈ GHI qua AuditLogService, CHỈ ĐỌC qua API — không có endpoint sửa/xoá.
 enum AuditAction {
   ORDER_CANCELLED
+  /// chuyển đơn sang bàn khác (khách đổi bàn): ghi bàn cũ → bàn mới, không động vào tiền
+  ORDER_TABLE_TRANSFERRED
   /// huỷ MỘT MÓN trong đơn đang mở (khác huỷ cả đơn): ghi món, số lượng, số tiền bị trừ
   ORDER_ITEM_VOIDED
   /// cấp phiếu tính tiền cho khách (ghi số phiếu, đơn, số tiền tại thời điểm cấp)

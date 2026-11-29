@@ -13,6 +13,7 @@ import {
   CreateNewOrderType,
   UpdateOrderResType,
   UpdateOrderType,
+  TransferOrderTableResType,
 } from '@/shared/models/shared-order.model'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { RedisService } from '@/shared/service/redis.service'
@@ -21,7 +22,7 @@ import { VoucherService } from '@/shared/service/voucher.service'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
 import { AppGateway } from '@/webSockets/app.gateway'
 import { InjectQueue } from '@nestjs/bullmq'
-import { BadRequestException } from '@nestjs/common'
+import { BadRequestException, ConflictException } from '@nestjs/common'
 import { Queue } from 'bullmq'
 import { TableNodeType } from '../models/shared-tableNode.model'
 import { Prisma, PrismaClient } from '@prisma/client'
@@ -1412,6 +1413,200 @@ export class SharedOrdersRepo {
       } as any
     } catch (error) {
       console.log(error)
+      throw error
+    }
+  }
+
+  /**
+   * Chuyển đơn sang bàn khác — nghiệp vụ thu ngân VN ("khách đổi bàn"). Trước đây phải làm bằng
+   * "huỷ đơn + tạo lại": mất số món đã báo bếp, mất giờ vào bàn, và hoá đơn cũ vẫn nằm trong sổ.
+   * Ở đây chỉ đổi CHỖ NGỒI, không động vào một đồng nào của đơn.
+   *
+   * Bất biến:
+   *  - bàn đích phải đang TRỐNG và CÙNG CHI NHÁNH với đơn. Chiếm bàn bằng `updateMany` với điều
+   *    kiện nằm trong WHERE, nên hai thu ngân chuyển cùng lúc về một bàn thì đúng một người thắng.
+   *  - đơn đã thu tiền hoặc đã huỷ thì không chuyển: tiền đã chốt theo đơn, chỗ ngồi không còn
+   *    nghĩa. Đơn không gắn bàn (mang về / giao đi) cũng không có gì để chuyển.
+   *  - bàn cũ chỉ trả về trống khi KHÔNG còn đơn sống và KHÔNG còn khách nào khác: đóng bàn còn
+   *    người ngồi là đuổi khách của bàn đó ra khỏi phiên, họ mất quyền gọi món.
+   *  - bàn cũ còn đơn `COMPLETED` chưa thu cũng KHÔNG đóng — nếu không, chuyển bàn thành đường
+   *    vòng để đóng bàn đang có đơn chờ thu, đúng thứ `closeTable` đang chặn.
+   */
+  async transferTable({
+    orderId,
+    tableNodeId,
+    reason,
+    updatedById,
+    actorRole,
+    branchId,
+  }: {
+    orderId: number
+    tableNodeId: number
+    reason?: string
+    updatedById: number
+    actorRole?: string | null
+    /** Chi nhánh của người gọi (`undefined` = ADMIN): chặn chuyển đơn của chi nhánh khác. */
+    branchId?: number
+  }): Promise<TransferOrderTableResType> {
+    try {
+      const result = await this.prismaService.$transaction(async (tx) => {
+        const current = await tx.order.findFirst({
+          where: { id: orderId, deletedAt: null, ...(branchId ? { branchId } : {}) },
+          select: {
+            id: true,
+            status: true,
+            branchId: true,
+            tableNodeId: true,
+            guestId: true,
+            payment: { select: { status: true } },
+            tableNode: { select: { id: true, name: true } },
+          },
+        })
+        if (!current) throw new BadRequestException(`Không tìm thấy đơn #${orderId}`)
+
+        if (current.status === OrderStatus.CANCELLED) {
+          throw new BadRequestException('Error.OrderCancelledCannotChange')
+        }
+        const paymentStatus = current.payment?.status
+        const moneySettled =
+          paymentStatus === PaymentStatus.SUCCESS || paymentStatus === PaymentStatus.PARTIALLY_REFUNDED
+        if (current.status === OrderStatus.PAID || moneySettled) {
+          throw new BadRequestException('Error.OrderAlreadyPaidCannotChangeTable')
+        }
+        if (!current.tableNodeId) throw new BadRequestException('Error.OrderHasNoTable')
+        if (current.tableNodeId === tableNodeId) throw new BadRequestException('Error.SameTableSelected')
+
+        // ---- bàn đích: cùng chi nhánh, còn dùng được, đang trống ----
+        const target = await tx.tableNode.findFirst({
+          where: { id: tableNodeId, deletedAt: null, branchId: current.branchId },
+          select: { id: true, name: true, status: true, openedAt: true },
+        })
+        if (!target) throw new BadRequestException('Error.TableNotFound')
+        if (target.status === TableStatus.HIDE) throw new BadRequestException('Error.TableIsHidden')
+        if (target.status === TableStatus.OUT_OF_SERVICE) {
+          throw new BadRequestException('Error.TableBrokenOrUnavailable')
+        }
+        // Bàn đã đặt trước cho khách khác: chiếm là mất lượt đặt của họ.
+        if (target.status === TableStatus.RESERVED) throw new BadRequestException('Error.TargetTableReserved')
+        if (target.openedAt || target.status === TableStatus.OCCUPIED) {
+          throw new ConflictException('Error.TargetTableNotAvailable')
+        }
+
+        // ---- chiếm bàn đích: điều kiện trong WHERE nên nguyên tử, không cần khoá riêng ----
+        const claimed = await tx.tableNode.updateMany({
+          where: {
+            id: tableNodeId,
+            deletedAt: null,
+            branchId: current.branchId,
+            openedAt: null,
+            status: TableStatus.AVAILABLE,
+          },
+          data: {
+            status: TableStatus.OCCUPIED,
+            openedAt: new Date(),
+            openedById: updatedById,
+            updatedById,
+          },
+        })
+        if (claimed.count === 0) throw new ConflictException('Error.TargetTableNotAvailable')
+
+        // Phiên QR của khách phải đi theo đơn, nếu không khách gọi thêm món vẫn vào bàn cũ.
+        if (current.guestId) {
+          await tx.guest.updateMany({ where: { id: current.guestId }, data: { tableNodeId } })
+        }
+
+        const order = await tx.order.update({
+          where: { id: orderId },
+          data: { tableNodeId, updatedById },
+          include: {
+            items: {
+              include: {
+                product: {
+                  include: {
+                    productSKUSnapshots: true,
+                  },
+                },
+              },
+            },
+            guest: true,
+            tableNode: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+        })
+
+        // ---- bàn cũ: chỉ trả về trống khi thật sự không còn ai ----
+        const [liveOrdersOnOldTable, guestsOnOldTable] = await Promise.all([
+          tx.order.count({
+            where: {
+              tableNodeId: current.tableNodeId,
+              deletedAt: null,
+              id: { not: orderId },
+              status: {
+                in: [
+                  OrderStatus.PENDING,
+                  OrderStatus.CONFIRMED,
+                  OrderStatus.PREPARING,
+                  OrderStatus.READY,
+                  OrderStatus.COMPLETED,
+                ],
+              },
+            },
+          }),
+          tx.guest.count({ where: { tableNodeId: current.tableNodeId, deletedAt: null } }),
+        ])
+        let fromTableReleased = false
+        if (liveOrdersOnOldTable === 0 && guestsOnOldTable === 0) {
+          const released = await tx.tableNode.updateMany({
+            where: { id: current.tableNodeId, openedAt: { not: null } },
+            data: { status: TableStatus.AVAILABLE, openedAt: null, openedById: null, updatedById },
+          })
+          fromTableReleased = released.count === 1
+        }
+
+        // ---- audit trong CÙNG transaction: chuyển bàn rollback thì nhật ký cũng rollback ----
+        await this.auditLogService.record(
+          {
+            actorId: updatedById,
+            actorRole: actorRole ?? null,
+            action: 'ORDER_TABLE_TRANSFERRED',
+            entityType: 'ORDER',
+            entityId: orderId,
+            before: { tableNodeId: current.tableNodeId, tableName: current.tableNode?.name ?? null },
+            after: { tableNodeId, tableName: target.name },
+            reason: reason?.trim() || null,
+            branchId: current.branchId,
+          },
+          tx,
+        )
+
+        return { order, guestId: current.guestId, fromTableReleased, tableName: target.name }
+      })
+
+      // Báo cho khách SAU khi commit: emit trước mà transaction rollback thì khách thấy bàn mới
+      // trong khi đơn vẫn ở bàn cũ.
+      const socketRecord = result.guestId
+        ? await this.prismaService.socket.findFirst({ where: { guestId: result.guestId } })
+        : null
+      if (socketRecord) {
+        this.appGateway.server.to(socketRecord.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, {
+          message: 'Đơn của bạn đã được chuyển sang bàn khác',
+          order: result.order,
+        })
+      }
+
+      return {
+        orderId: result.order.id,
+        tableNodeId,
+        tableName: result.tableName,
+        fromTableReleased: result.fromTableReleased,
+        socketId: socketRecord?.socketId || '',
+      }
+    } catch (error) {
+      console.log('[ERROR.TRANSFER-TABLE]', error)
       throw error
     }
   }
