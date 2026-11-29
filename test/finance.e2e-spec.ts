@@ -6,6 +6,7 @@ import { PrismaService } from '../src/shared/service/prisma.service'
 import { LedgerPostingService } from '../src/shared/service/ledger-posting.service'
 import { RedisService } from '../src/shared/service/redis.service'
 import { purgeAppendOnly } from './helpers/purge-append-only'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * E2E API thật (supertest + AppModule): gọi HTTP như FE, chạm DB thật, dọn dữ liệu sau khi chạy.
@@ -379,7 +380,14 @@ describe('Finance (e2e)', () => {
       )
       await attempt('report projection', () => prisma.dailyBranchSummary.deleteMany({ where: { branchId: { in: created.branchIds } } }))
     }
-    if (created.branchIds.length) await attempt('branches', () => prisma.branch.deleteMany({ where: { id: { in: created.branchIds } } }))
+    /**
+     * Chi nhánh đã có dòng audit, bút toán hoặc lượt đối soát thì KHÔNG xoá được (khoá ngoại
+     * `NoAction` trỏ tới, trong khi audit và bút toán POSTED là append-only ở tầng DB). `deleteMany`
+     * hỏng là hỏng CẢ câu lệnh, nên trước đây mỗi lần chạy để lại 4 chi nhánh VẪN `isActive: true`
+     * — chúng lọt vào báo cáo/tổng quan của admin và làm test "ADMIN là cấp tổng" đỏ khi chạy song
+     * song. `removeBranches` xoá từng cái, cái nào vướng khoá ngoại thì tắt hoạt động.
+     */
+    if (created.branchIds.length) await attempt('branches', () => removeBranches(prisma, created.branchIds))
 
     for (const [key, value] of recipeBackup) {
       if (value === null) await redisServiceForTests().del(key)
@@ -1495,7 +1503,18 @@ describe('Finance (e2e)', () => {
       .send({ fromDate: all.body.fromDate, toDate: all.body.toDate })
       .expect(201)
     expect(recompute.body.branchId).toBeNull()
-    expect(recompute.body.branches.length).toBe(branches.length)
+    /**
+     * Tính lại trả MỘT dòng cho mỗi chi nhánh active. So theo TẬP, không theo độ dài: độ dài chỉ
+     * cần lệch một khi suite khác tạo/tắt chi nhánh xen giữa hai lời gọi — đã làm test này đỏ oan
+     * nhiều lần khi e2e chạy song song. Điều cần đúng là mọi chi nhánh CÒN active đều được tính lại.
+     */
+    const recomputed = new Set((recompute.body.branches as { branchId: number }[]).map((row) => row.branchId))
+    const stillActive = await prisma.branch.findMany({
+      where: { isActive: true, id: { in: branches.map((branch) => branch.id) } },
+      select: { id: true },
+    })
+    expect(stillActive.length).toBeGreaterThan(0)
+    for (const branch of stillActive) expect(recomputed.has(branch.id)).toBe(true)
     expect(typeof recompute.body.written).toBe('number')
   })
 

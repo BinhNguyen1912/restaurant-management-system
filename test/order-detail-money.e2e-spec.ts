@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * `GET /orders/:id` phải trả ĐỦ trường tiền của đơn.
@@ -105,7 +106,7 @@ describe('Chi tiết đơn trả đủ trường tiền (e2e)', () => {
     if (createdPaymentIds.length) await prisma.payment.deleteMany({ where: { id: { in: createdPaymentIds } } })
     if (createdTableIds.length) await prisma.tableNode.deleteMany({ where: { id: { in: createdTableIds } } })
     if (createdAreaIds.length) await prisma.area.deleteMany({ where: { id: { in: createdAreaIds } } })
-    if (branchId) await prisma.branch.update({ where: { id: branchId }, data: { isActive: false } })
+    if (branchId) await removeBranches(prisma, [branchId])
     await app.close()
   })
 

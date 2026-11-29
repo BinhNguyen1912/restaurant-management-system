@@ -5,6 +5,7 @@ import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
 import { RedisService } from '../src/shared/service/redis.service'
 import { purgeAppendOnly } from './helpers/purge-append-only'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * VAT theo TỪNG MÓN (bia 10%, đồ ăn 8%) — đi trọn đường thật: sản phẩm → đơn → sổ cái → phiếu in.
@@ -232,8 +233,8 @@ describe('VAT theo từng món (e2e)', () => {
       await prisma.invoiceSequence.deleteMany({ where: { branchId } }).catch(() => undefined)
       await prisma.tableNode.deleteMany({ where: { id: tableId } }).catch(() => undefined)
       await prisma.area.deleteMany({ where: { id: areaId } }).catch(() => undefined)
-      // Audit log là append-only và trỏ tới chi nhánh nên không xoá được: chỉ tắt chi nhánh.
-      await prisma.branch.update({ where: { id: branchId }, data: { isActive: false } }).catch(() => undefined)
+      // Audit log là append-only và trỏ tới chi nhánh nên không xoá được: helper sẽ tắt chi nhánh.
+      await removeBranches(prisma, [branchId])
     }
 
     await app.close()

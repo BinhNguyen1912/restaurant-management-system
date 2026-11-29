@@ -4,6 +4,7 @@ import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
 import { HashingService } from '../src/shared/service/hashing.service'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * Gộp đơn (hai bàn trả một lần) — nghiệp vụ quầy thu ngân VN.
@@ -103,10 +104,9 @@ describe('Gộp đơn (e2e)', () => {
     if (createdAreaIds.length) {
       await prisma.area.deleteMany({ where: { id: { in: createdAreaIds } } })
     }
-    // Chi nhánh ở lại: AuditLog là append-only và các dòng audit trỏ tới nó (khoá ngoại).
-    for (const id of [branchId, otherBranchId]) {
-      if (id) await prisma.branch.update({ where: { id }, data: { isActive: false } })
-    }
+    // Chi nhánh ở lại: AuditLog là append-only và các dòng audit trỏ tới nó (khoá ngoại) — helper
+    // xoá được thì xoá, vướng khoá ngoại thì tắt hoạt động.
+    await removeBranches(prisma, [branchId, otherBranchId].filter(Boolean) as number[])
     await app.close()
   })
 

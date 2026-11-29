@@ -4,6 +4,7 @@ import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
 import { HashingService } from '../src/shared/service/hashing.service'
+import { removeBranches } from './helpers/remove-branches'
 
 /**
  * Hai việc đi qua HTTP thật:
@@ -91,7 +92,7 @@ describe('Huỷ món + phiếu tính tiền (e2e)', () => {
        * lượt chạy này trỏ tới nó, nên xoá chi nhánh sẽ vi phạm khoá ngoại. Dọn sạch nghiệp vụ,
        * để lại đúng một chi nhánh test đã tắt.
        */
-      await prisma.branch.update({ where: { id: branchId }, data: { isActive: false } })
+      await removeBranches(prisma, [branchId])
     }
     await app.close()
   })
