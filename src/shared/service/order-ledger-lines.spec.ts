@@ -115,26 +115,31 @@ describe('buildOrderLedgerLines', () => {
     expect(() => checkBalanced(exclusive)).not.toThrow()
   })
 
-  it('đơn cũ backfill lệch: chênh lệch vào ROUNDING_ADJUSTMENT, bút toán vẫn cân', () => {
-    // grandTotal = 114000 nhưng subtotal cũng 114000 và không có phí -> cân tự nhiên
-    const balanced = buildOrderLedgerLines(
+  it('lệch ≤ 1 đồng mới được ghi ROUNDING_ADJUSTMENT, lớn hơn thì chặn (M2 #4)', () => {
+    // đơn khớp số: không có dòng chênh
+    const exact = buildOrderLedgerLines(
       { grandTotal: 114000, subtotal: 114000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
       'CASH',
     )
-    expect(() => checkBalanced(balanced)).not.toThrow()
-    expect(balanced.some((line) => line.accountCode === 'ROUNDING_ADJUSTMENT')).toBe(false)
+    expect(() => checkBalanced(exact)).not.toThrow()
+    expect(exact.some((line) => line.accountCode === 'ROUNDING_ADJUSTMENT')).toBe(false)
 
-    // dữ liệu lệch: grandTotal 189000 nhưng phần doanh thu chỉ 170000 -> phải có dòng chênh
-    const withDiff = buildOrderLedgerLines(
-      { grandTotal: 189000, subtotal: 170000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
+    // lệch đúng 1 đồng = sai số làm tròn của VND: vẫn ghi để bút toán cân
+    const oneOff = buildOrderLedgerLines(
+      { grandTotal: 189001, subtotal: 189000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
       'CASH',
     )
-    expect(withDiff.find((line) => line.accountCode === 'ROUNDING_ADJUSTMENT')).toMatchObject({
-      direction: 'CREDIT',
-      amount: expect.anything(),
-    })
-    expect(String(sum(withDiff, 'CREDIT'))).toBe('189000')
-    expect(() => checkBalanced(withDiff)).not.toThrow()
+    expect(oneOff.find((line) => line.accountCode === 'ROUNDING_ADJUSTMENT')).toMatchObject({ direction: 'CREDIT' })
+    expect(String(sum(oneOff, 'CREDIT'))).toBe('189001')
+    expect(() => checkBalanced(oneOff)).not.toThrow()
+
+    // lệch 19.000đ: số trên đơn không khớp nhau, không được giấu vào tài khoản làm tròn
+    expect(() =>
+      buildOrderLedgerLines(
+        { grandTotal: 189000, subtotal: 170000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
+        'CASH',
+      ),
+    ).toThrow('Error.LedgerRoundingTooLarge')
   })
 
   it('dòng 0 đồng bị bỏ (DB cấm tiền <= 0)', () => {
@@ -150,13 +155,15 @@ describe('buildOrderLedgerLines', () => {
     expect(buildOrderLedgerLines({ ...parts, grandTotal: 0 }, 'CASH')).toHaveLength(0)
   })
 
-  it('giảm giá lớn hơn subtotal: doanh thu về 0, phần còn lại vẫn cân', () => {
+  it('giảm giá lớn hơn subtotal: doanh thu về 0, bút toán vẫn cân', () => {
+    // tiền món bị kẹp về 0, hoá đơn chỉ còn phí phục vụ — không sinh doanh thu âm
     const lines = buildOrderLedgerLines(
-      { grandTotal: 50000, subtotal: 40000, discountTotal: 45000, serviceChargeAmount: 0, taxTotal: 0 },
+      { grandTotal: 5000, subtotal: 40000, discountTotal: 45000, serviceChargeAmount: 5000, taxTotal: 0 },
       'CASH',
     )
     expect(() => checkBalanced(lines)).not.toThrow()
-    expect(String(lines[0].amount)).toBe('50000')
+    expect(lines.some((line) => line.accountCode === 'REVENUE_FOOD')).toBe(false)
+    expect(String(lines[0].amount)).toBe('5000')
   })
 
   it('đơn có cọc: Nợ tiền mặt chỉ phần còn lại, phần cọc chuyển từ nợ khách sang doanh thu', () => {

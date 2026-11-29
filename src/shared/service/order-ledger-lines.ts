@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 
 import { splitTaxByBase } from '@/shared/service/order-money'
@@ -28,6 +29,13 @@ export type PaymentAccount = 'CASH' | 'VNPAY_CLEARING'
 const ZERO = new Prisma.Decimal(0)
 
 /**
+ * Lệch tối đa được phép đẩy vào `ROUNDING_ADJUSTMENT`: 1 đồng, đúng bằng sai số làm tròn của VND.
+ * Lớn hơn nghĩa là số trên đơn không khớp nhau — ghi sổ thì bút toán vẫn "cân" nhưng doanh thu
+ * đã bị bịa thêm/giấu đi, nên thà chặn lại còn hơn ghi (M2 #4).
+ */
+const MAX_ROUNDING = new Prisma.Decimal(1)
+
+/**
  * Sổ cái chỉ nhận số nguyên đồng (CK_LedgerLine_amount: amount > 0 AND amount = round(amount)).
  * VND không có đơn vị lẻ nên làm tròn về đồng ở đây, phần chênh đi vào ROUNDING_ADJUSTMENT.
  */
@@ -42,8 +50,8 @@ const d = (value: Prisma.Decimal.Value | undefined | null): Prisma.Decimal =>
  * - Nợ `DEPOSIT_LIABILITY` = phần cọc đã nhận trước đó, nay mới thành doanh thu
  * - Có doanh thu món = (subtotal − discount) − phần VAT nằm trong tiền món
  * - Có phí phục vụ = phí − phần VAT nằm trong phí (khi giá menu đã gồm thuế)
- * - Phần chênh còn lại (dữ liệu cũ backfill, làm tròn) ghi vào `ROUNDING_ADJUSTMENT`
- *   để bút toán LUÔN cân — thà lộ ra 1 dòng chênh còn hơn ghi sổ lệch.
+ * - Phần chênh còn lại (làm tròn) ghi vào `ROUNDING_ADJUSTMENT` để bút toán LUÔN cân — nhưng chỉ
+ *   chấp nhận lệch ≤ 1đ; lệch lớn hơn ném `Error.LedgerRoundingTooLarge` chứ không giấu vào sổ.
  * - Có `TIP_PAYABLE` = tip: tiền khách thưởng là nợ phải trả nhân viên, KHÔNG phải doanh thu của
  *   quán. Trước đây tip không ghi sổ nên nó rơi vào `ROUNDING_ADJUSTMENT` — tài khoản chỉ được
  *   phép lệch ≤ 1đ làm tròn, gặp đơn có tip là sai bản chất.
@@ -99,10 +107,18 @@ export function buildOrderLedgerLines(
     .reduce((total, line) => total.add(line.amount), ZERO)
 
   const difference = grandTotal.minus(credited)
-  if (difference.greaterThan(0)) {
-    lines.push({ accountCode: 'ROUNDING_ADJUSTMENT', direction: 'CREDIT', amount: difference.toDecimalPlaces(0) })
-  } else if (difference.lessThan(0)) {
-    lines.push({ accountCode: 'ROUNDING_ADJUSTMENT', direction: 'DEBIT', amount: difference.abs().toDecimalPlaces(0) })
+  const rounding = difference.toDecimalPlaces(0)
+  // Sai số làm tròn ≤ 1đ thì ghi nhận cho bút toán cân; lớn hơn là số liệu đơn không khớp nhau,
+  // chặn trước khi chạm sổ. Không sinh dòng 0 đồng (DB cấm `amount > 0`).
+  if (rounding.abs().greaterThan(MAX_ROUNDING)) {
+    throw new BadRequestException('Error.LedgerRoundingTooLarge')
+  }
+  if (!rounding.isZero()) {
+    lines.push({
+      accountCode: 'ROUNDING_ADJUSTMENT',
+      direction: rounding.greaterThan(0) ? 'CREDIT' : 'DEBIT',
+      amount: rounding.abs(),
+    })
   }
 
   return lines
