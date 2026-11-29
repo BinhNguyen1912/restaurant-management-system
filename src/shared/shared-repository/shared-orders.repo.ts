@@ -575,6 +575,7 @@ export class SharedOrdersRepo {
             serviceChargeRate: money.serviceChargeRate,
             serviceChargeAmount: money.serviceChargeAmount,
             taxRate: money.taxRate,
+            pricesIncludeTax: table.pricesIncludeTax,
             taxTotal: money.taxTotal,
             tipAmount: money.tipAmount,
             grandTotal: money.grandTotal,
@@ -918,6 +919,7 @@ export class SharedOrdersRepo {
           serviceChargeRate: money.serviceChargeRate,
           serviceChargeAmount: money.serviceChargeAmount,
           taxRate: money.taxRate,
+          pricesIncludeTax: table.pricesIncludeTax,
           taxTotal: money.taxTotal,
           tipAmount: money.tipAmount,
           grandTotal: money.grandTotal,
@@ -1039,12 +1041,13 @@ export class SharedOrdersRepo {
           discountTotal: true,
           taxRate: true,
           serviceChargeRate: true,
+          // công tắc này là SNAPSHOT trên đơn: đọc ở chi nhánh sẽ đổi nghĩa tiền của đơn cũ
+          pricesIncludeTax: true,
           grandTotal: true,
           items: {
             select: { id: true, skuId: true, productName: true, skuPrice: true, quantity: true, voidedAt: true },
           },
           payment: { select: { status: true } },
-          branch: { select: { pricesIncludeTax: true } },
         },
       })
       if (!current) throw new BadRequestException(`Không tìm thấy đơn #${orderId}`)
@@ -1077,7 +1080,7 @@ export class SharedOrdersRepo {
         discountTotal: current.discountTotal,
         taxRate: current.taxRate,
         serviceChargeRate: current.serviceChargeRate,
-        pricesIncludeTax: current.branch?.pricesIncludeTax ?? true,
+        pricesIncludeTax: current.pricesIncludeTax,
       })
 
       const updatedOrder = await tx.order.update({
@@ -1197,9 +1200,9 @@ export class SharedOrdersRepo {
             grandTotal: true,
             taxRate: true,
             serviceChargeRate: true,
+            pricesIncludeTax: true,
             items: { select: { skuId: true, skuPrice: true, quantity: true, voidedAt: true } },
             payment: { select: { status: true } },
-            branch: { select: { pricesIncludeTax: true } },
           },
         })
         if (!current) throw new BadRequestException(`Không tìm thấy đơn #${orderId}`)
@@ -1253,7 +1256,7 @@ export class SharedOrdersRepo {
             discountTotal: newDiscount,
             taxRate: current.taxRate,
             serviceChargeRate: current.serviceChargeRate,
-            pricesIncludeTax: current.branch?.pricesIncludeTax ?? true,
+            pricesIncludeTax: current.pricesIncludeTax,
           })
           moneyUpdate = {
             discountTotal: money.discountTotal,
@@ -1687,9 +1690,9 @@ export class SharedOrdersRepo {
             grandTotal: true,
             taxRate: true,
             serviceChargeRate: true,
+            pricesIncludeTax: true,
             payment: { select: { status: true } },
             invoice: { select: { id: true } },
-            branch: { select: { pricesIncludeTax: true } },
             pointRedemptions: { where: { voidedAt: null }, select: { id: true } },
             settlingPayments: { where: { status: PaymentStatus.SUCCESS }, select: { id: true } },
           },
@@ -1758,7 +1761,7 @@ export class SharedOrdersRepo {
           discountTotal: target.discountTotal,
           taxRate: target.taxRate,
           serviceChargeRate: target.serviceChargeRate,
-          pricesIncludeTax: target.branch?.pricesIncludeTax ?? true,
+          pricesIncludeTax: target.pricesIncludeTax,
         })
         const merged = await tx.order.update({
           where: { id: targetOrderId },

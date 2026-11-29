@@ -471,7 +471,7 @@ export class CustomerService {
         discountTotal: new Prisma.Decimal(order.discountTotal).plus(value),
         taxRate: order.taxRate,
         serviceChargeRate: order.serviceChargeRate,
-        pricesIncludeTax: order.branch.pricesIncludeTax,
+        pricesIncludeTax: order.pricesIncludeTax,
       })
 
       await tx.order.update({
