@@ -832,9 +832,12 @@ describe('Finance (e2e)', () => {
 
     const delta = (code: string) => Number((after[code] ?? 0) - (before[code] ?? 0))
     expect(delta('CASH')).toBe(order.body.grandTotal)
-    // REVENUE_FOOD = tiền khách trả − phí phục vụ − thuế (giá menu đã gồm VAT nên thuế bị trích ra)
-    expect(delta('REVENUE_FOOD')).toBe(order.body.grandTotal - order.body.serviceChargeAmount - order.body.taxTotal)
-    expect(delta('SERVICE_CHARGE')).toBe(order.body.serviceChargeAmount)
+    // VAT đã gồm trong giá nên phải TRÍCH ra; thuế chia theo nguồn: tiền món và phí phục vụ
+    // mỗi bên chịu phần VAT của chính nó (không dồn hết lên doanh thu món).
+    const base = order.body.subtotal - order.body.discountTotal
+    const goodsVat = Math.round((order.body.taxTotal * base) / (base + order.body.serviceChargeAmount))
+    expect(delta('REVENUE_FOOD')).toBe(base - goodsVat)
+    expect(delta('SERVICE_CHARGE')).toBe(order.body.serviceChargeAmount - (order.body.taxTotal - goodsVat))
     expect(delta('TAX_PAYABLE')).toBe(order.body.taxTotal)
     // bút toán phải CÂN: tổng nhích của Nợ = tổng nhích của Có
     expect(delta('CASH')).toBe(delta('REVENUE_FOOD') + delta('SERVICE_CHARGE') + delta('TAX_PAYABLE'))
