@@ -60,6 +60,9 @@ export type CreateLedgerAccountType = z.infer<typeof CreateLedgerAccountSchema>
 export type UpdateLedgerAccountType = z.infer<typeof UpdateLedgerAccountSchema>
 export type LedgerAccountQueryType = z.infer<typeof LedgerAccountQuerySchema>
 
+/** Người thao tác — chỉ hai trường cần cho `AuditLog`, để service không phụ thuộc hình dạng JWT. */
+export type LedgerAccountActorType = { userId: number; roleName: string }
+
 export const GetLedgerAccountsResSchema = z.object({
   message: z.string(),
   data: z.array(LedgerAccountSchema),
