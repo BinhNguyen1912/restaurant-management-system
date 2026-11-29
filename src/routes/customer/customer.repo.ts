@@ -350,6 +350,7 @@ export class CustomerRepo {
         grandTotal: true,
         taxRate: true,
         serviceChargeRate: true,
+        pricesIncludeTax: true,
         paymentId: true,
         // Có `voidedAt` để `redeemPoints` bỏ dòng đã huỷ món khi tính lại tiền đơn: cộng cả
         // món đã huỷ là thu lại đúng phần vừa trả cho khách.
@@ -357,7 +358,6 @@ export class CustomerRepo {
         payment: { select: { status: true } },
         // đơn đặt cọc: Payment đang giữ tiền CỌC, không phải tổng đơn — xem `redeemPoints`
         reservation: { select: { depositAmount: true } },
-        branch: { select: { pricesIncludeTax: true } },
       },
     })
   }

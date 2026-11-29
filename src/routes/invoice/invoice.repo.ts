@@ -81,6 +81,8 @@ export class InvoiceRepo {
             discountTotal: true,
             serviceChargeAmount: true,
             taxRate: true,
+            // snapshot trên đơn: phiếu phải nói đúng đơn này đã được tính VAT kiểu nào
+            pricesIncludeTax: true,
             taxTotal: true,
             tipAmount: true,
             grandTotal: true,
@@ -90,7 +92,7 @@ export class InvoiceRepo {
               select: { productName: true, skuValue: true, quantity: true, skuPrice: true, voidedAt: true },
               orderBy: { id: 'asc' },
             },
-            branch: { select: { code: true, name: true, address: true, logo: true, phone: true, taxCode: true, timezone: true, pricesIncludeTax: true } },
+            branch: { select: { code: true, name: true, address: true, logo: true, phone: true, taxCode: true, timezone: true } },
           },
         })
         if (!order) throw new BadRequestException('Error.OrderNotFound')
@@ -126,7 +128,7 @@ export class InvoiceRepo {
           logo: order.branch?.logo ?? null,
           phone: order.branch?.phone ?? null,
           taxCode: order.branch?.taxCode ?? null,
-          pricesIncludeTax: order.branch?.pricesIncludeTax ?? true,
+          pricesIncludeTax: order.pricesIncludeTax,
         }
 
         const code = `${order.branch?.code ?? 'CN'}-${year}-${String(sequence.lastNumber).padStart(6, '0')}`

@@ -581,6 +581,9 @@ model Order {
   serviceChargeRate   Decimal              @default(0) @db.Decimal(5, 2)
   /// VAT (%) áp tại thời điểm tạo đơn — đổi cấu hình chi nhánh không làm sai đơn cũ
   taxRate             Decimal              @default(0) @db.Decimal(5, 2)
+  /// Giá menu đã gồm VAT chưa — SNAPSHOT như `taxRate`. Thiếu nó thì công tắc ở chi nhánh đổi
+  /// giữa chừng sẽ làm đơn cũ được tính lại theo nghĩa NGƯỢC (trích thuế ra ≠ cộng thuế lên).
+  pricesIncludeTax    Boolean              @default(true)
   serviceChargeAmount Decimal              @default(0) @db.Decimal(14, 2)
   tipAmount           Decimal              @default(0) @db.Decimal(14, 2)
   taxTotal            Decimal              @default(0) @db.Decimal(14, 2)

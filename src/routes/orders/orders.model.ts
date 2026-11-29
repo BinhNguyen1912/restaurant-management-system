@@ -96,6 +96,12 @@ export const OrderDetailSchema = z.object({
   serviceChargeRate: z.number(),
   serviceChargeAmount: z.number(),
   taxRate: z.number(),
+  /**
+   * Giá menu đã gồm VAT chưa — đọc từ SNAPSHOT trên đơn, không phải từ chi nhánh: đây là thứ
+   * quyết định `taxTotal` được trích ra hay cộng lên, nên FE in phiếu phải thấy đúng giá trị đã
+   * dùng lúc tính tiền.
+   */
+  pricesIncludeTax: z.boolean(),
   tipAmount: z.number(),
   taxTotal: z.number(),
   grandTotal: z.number(),
@@ -189,7 +195,14 @@ export const VoidOrderItemResSchema = z.object({
     ]),
     subtotal: moneyOutputSchema,
     discountTotal: moneyOutputSchema,
+    // Là cột Decimal: phải qua `moneyOutputSchema` để Prisma.Decimal -> number, không thì
+    // `@ZodSerializerDto` ném ZodSerializationException (500).
+    serviceChargeRate: moneyOutputSchema,
     serviceChargeAmount: moneyOutputSchema,
+    // Thiếu hai trường này thì FE nhận được tiền nhưng KHÔNG biết VAT mấy % / giá đã gồm thuế
+    // chưa, nên phiếu sau khi huỷ món không in được dòng "VAT 8% (đã gồm trong giá)".
+    taxRate: moneyOutputSchema,
+    pricesIncludeTax: z.boolean(),
     taxTotal: moneyOutputSchema,
     grandTotal: moneyOutputSchema,
     items: z.array(ProductSKUSnapshotSchema),
