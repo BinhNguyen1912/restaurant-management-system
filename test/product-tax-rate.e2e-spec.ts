@@ -337,12 +337,19 @@ describe('VAT theo từng món (e2e)', () => {
 
     const after = await prisma.order.findUniqueOrThrow({ where: { id: orderId } })
     const foodBase = foodPrice * 2
-    const serviceCharge = Math.round(foodBase * 0.05)
-    const foodTax = Math.round((foodBase * 8) / 108)
-    const serviceTax = Math.round((serviceCharge * 8) / 108)
 
     // Chỉ còn cơm 8% ⇒ về đúng công thức MỘT mức cũ: hệt đơn không có VAT theo món
     expect(after.subtotal.toString()).toBe(String(foodBase))
-    expect(Number(after.taxTotal)).toBe(foodTax + serviceTax)
+
+    // Công thức một mức làm tròn MỘT lần trên (món + phí), không cộng hai lần làm tròn của
+    // từng phần — cộng lại thì lệch 1 đồng ở một số bộ giá.
+    const billBeforeTax = foodBase + Number(after.serviceChargeAmount)
+    expect(billBeforeTax).toBe(foodBase + Math.round(foodBase * 0.05))
+    expect(Number(after.taxTotal)).toBe(Math.round((billBeforeTax * 8) / 108))
+
+    // Dòng còn lại vẫn giữ mức thuế của CHÍNH nó (không bị ghi đè bằng mức mặc định của đơn)
+    const remaining = await prisma.productSKUSnapshot.findMany({ where: { orderId, voidedAt: null } })
+    expect(remaining).toHaveLength(1)
+    expect(Number(remaining[0].taxRate)).toBe(8)
   })
 })
