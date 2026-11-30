@@ -69,11 +69,16 @@ báo ngay dưới).
 > Nếu quên chạy: API vẫn lên nhưng **route mới trả 403 cho mọi vai trò**. Container sẽ in cảnh báo
 > ngay lúc khởi động: `⚠️ Có N route CHƯA có permission…`.
 >
-> Lần gần nhất bộ route đổi: thêm `POST /orders/:id/items/:itemId/void` (huỷ MỘT món) và bộ route
-> `/invoices` (cấp phiếu tính tiền: `POST /invoices`, `GET /invoices/:id`,
-> `GET /invoices/order/:orderId`). Deploy bản có các route này **phải** chạy `create-permissions`
-> một lần; nếu không, thu ngân bấm "Cấp phiếu tính tiền" sẽ nhận 403 (huỷ món vẫn chạy được vì
-> module `ORDERS` đã có quyền từ trước).
+> **Lần gần nhất bộ route đổi: bản F0–F6** — thêm sáu module mới, mỗi module là cả một bộ route:
+> `SUPPLIERS` (`/suppliers`), `PURCHASE-ORDERS` (`/purchase-orders`, `/purchase-orders/:id/receive`,
+> `/purchase-orders/:id/close`), `STOCKTAKES` (`/stocktakes`, `/stocktake-waste`), `ORDER-SPLITS`
+> (`/order-splits`), `KITCHEN` (`/kitchen/snapshot`, `/kitchen/orders/:id/send`,
+> `/kitchen/items/:id/status`) và `CAMPAIGNS` (`/campaigns`, `/campaigns/preview`,
+> `/campaigns/:id/recipients`). Deploy bản này **phải** chạy `create-permissions` một lần; nếu
+> không, cả sáu màn mới trả 403 cho **mọi** vai trò kể cả ADMIN, trong khi các màn cũ vẫn chạy bình
+> thường — dễ bị hiểu nhầm là lỗi FE.
+>
+> Trước đó bộ route đổi ở `POST /orders/:id/items/:itemId/void` và `/invoices`.
 
 ## Job dọn nhật ký (tự động, hằng tháng)
 
