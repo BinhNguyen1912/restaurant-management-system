@@ -7,6 +7,7 @@ import { OrderStatus } from '../constants/order.constant'
 import { ReservationType } from '../models/shared-reservation.model'
 import { EmailService } from '../service/email.service'
 import { TableStatus } from '../constants/table.constant'
+import { reservationDepositableStatuses, reservationPaymentFailableStatuses } from '@/routes/reservation/reservation-state'
 
 @Injectable()
 export class ReservationPaymentHandler implements PostPaymentHandler {
@@ -37,12 +38,24 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
     console.log('reservationId', reservationId)
 
     if (reservationId) {
-      const reservation: ReservationType = await tx.reservation.update({
-        where: { id: reservationId },
-        data: {
-          status: ReservationStatus.DEPOSITED,
-        },
+      /**
+       * IPN của VNPay có thể về muộn hoặc gửi lại, và lúc nó về thì lễ tân có thể đã huỷ hoặc đã
+       * cho lượt này hoàn tất. Ghi `DEPOSITED` vô điều kiện (cách cũ) là hồi sinh một lượt đã huỷ
+       * và giữ lại cái bàn vừa được nhả. Điều kiện trạng thái cũ giữ cho mọi đường ghi trạng thái
+       * đi qua cùng một luật (ticket #01).
+       */
+      const written = await tx.reservation.updateMany({
+        where: { id: reservationId, status: { in: reservationDepositableStatuses as ReservationStatus[] } },
+        data: { status: ReservationStatus.DEPOSITED },
       })
+      const reservation: ReservationType = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } })
+      if (written.count === 0) {
+        this.logger.warn(
+          `Reservation #${reservationId}: bỏ qua cọc VNPay (txn ${vnpTxnRef}) vì lượt đang ở ${reservation.status}.`,
+        )
+        return
+      }
+
       await tx.tableNode.update({
         where: {
           id: tableNodeId,
@@ -67,16 +80,36 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
   }) {
     // 1. Logic nghiệp vụ: Hủy Lịch hẹn (Reservation)
     const reservationId = orders[0]?.reservationId
+    const tableNodeId = orders[0]?.tableNodeId
     if (reservationId) {
       /**
        * `Reservation` KHÔNG có cột `cancelReason` — trước đây chỗ này ghi vào đó nên mọi lần
        * thanh toán cọc VNPAY thất bại đều ném lỗi ngay tại đây (`tx` khai báo `any` nên
        * TypeScript không bắt được). Chỉ đổi trạng thái; lý do ghi ra log để còn tra.
+       *
+       * Chỉ huỷ khi lượt còn chờ cọc: cọc hỏng của một lượt lễ tân đã xác nhận không được phép
+       * huỷ lượt đó sau lưng họ.
        */
-      await tx.reservation.update({
-        where: { id: reservationId },
+      const cancelled = await tx.reservation.updateMany({
+        where: { id: reservationId, status: { in: reservationPaymentFailableStatuses as ReservationStatus[] } },
         data: { status: ReservationStatus.CANCELLED },
       })
+      if (cancelled.count === 0) {
+        const current = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } })
+        this.logger.warn(
+          `Reservation #${reservationId}: không huỷ vì cọc hỏng (txn ${vnpTxnRef}) — lượt đang ở ${current.status}.`,
+        )
+        return
+      }
+
+      // Huỷ lượt thì bàn giữ cho nó phải về trống — cùng luật `releasesReservedTable` mà đường huỷ
+      // của lễ tân dùng.
+      if (tableNodeId) {
+        await tx.tableNode.updateMany({
+          where: { id: tableNodeId, status: TableStatus.RESERVED },
+          data: { status: TableStatus.AVAILABLE },
+        })
+      }
       this.logger.warn(
         `Reservation #${reservationId} cancelled: VNPAY deposit payment failed (txn ${vnpTxnRef}).`,
       )

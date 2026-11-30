@@ -74,7 +74,35 @@ export function reservationActionsFor(status: string): reservationActionType[] {
   )
 }
 
-/** Đây có phải trạng thái cuối không (không còn hành động nào). */
-export function isTerminalReservationStatus(status: string): boolean {
-  return reservationActionsFor(status).length === 0
+/**
+ * Bàn giữ cho lượt này có được nhả về trống khi lượt đi tới `status` không.
+ *
+ * Quy tắc nằm ở đây chứ không nằm rải trong chỗ ghi trạng thái: có nhiều đường cùng đưa một lượt
+ * tới `CANCELLED` (lễ tân huỷ, thanh toán cọc hỏng), và chỉ cần một đường quên nhả bàn là bàn
+ * RESERVED vĩnh viễn, không ai đặt được nữa.
+ */
+export function releasesReservedTable(status: string): boolean {
+  return status === reservationStatus.CANCELLED || status === reservationStatus.NO_SHOW
+}
+
+/**
+ * Lượt đặt bàn nhận được tiền cọc — chỉ khi còn chờ cọc (hoặc IPN gửi lại).
+ *
+ * Đã xác nhận/đã vào bàn/đã kết thúc mà còn nhận `DEPOSITED` nghĩa là trạng thái đi lùi: một IPN
+ * VNPay về muộn sẽ hồi sinh lượt đã huỷ, và bàn đã nhả lại bị giữ lần nữa.
+ */
+export const reservationDepositableStatuses: reservationStatusType[] = [
+  reservationStatus.PENDING,
+  reservationStatus.DEPOSITED,
+]
+
+export function canApplyDeposit(status: string): boolean {
+  return reservationDepositableStatuses.includes(status as reservationStatusType)
+}
+
+/** Lượt còn chờ cọc thì cọc hỏng mới được phép huỷ lượt; huỷ lượt người khác đã xác nhận là chuyện khác. */
+export const reservationPaymentFailableStatuses: reservationStatusType[] = [reservationStatus.PENDING]
+
+export function canApplyPaymentFailure(status: string): boolean {
+  return reservationPaymentFailableStatuses.includes(status as reservationStatusType)
 }

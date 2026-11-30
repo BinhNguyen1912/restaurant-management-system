@@ -153,6 +153,24 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
     expect(cancelled.body.data.status).toBe('CANCELLED')
   })
 
+  it('hai người cùng bấm "khách vào bàn": chỉ một lần ghi, mốc giờ không bị ghi đè', async () => {
+    const table = await makeTable()
+    const reservation = await book(table.id, 'Khách vào bàn cùng lúc')
+    await act(reservation.id, 'confirm').expect(201)
+
+    const [first, second] = await Promise.all([act(reservation.id, 'check-in'), act(reservation.id, 'check-in')])
+    expect([first.status, second.status].sort()).toEqual([201, 409])
+
+    const after = await prisma.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
+    expect(after.status).toBe('CHECKED_IN')
+    expect(after.check_in_time).not.toBeNull()
+
+    // bấm lại lần nữa (tuần tự) thì ma trận từ chối, và mốc giờ của lần đầu vẫn nguyên
+    await act(reservation.id, 'check-in').expect(400)
+    const later = await prisma.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
+    expect(later.check_in_time).toEqual(after.check_in_time)
+  })
+
   it('chuyển sai chiều: 400 và dữ liệu KHÔNG đổi', async () => {
     const table = await makeTable()
     const reservation = await book(table.id, 'Khách sai chiều')
@@ -229,6 +247,12 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
     await act(reservation.id, 'confirm', outsiderAuth).expect(404)
     const after = await prisma.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
     expect(after.status).toBe('PENDING')
+
+    // ADMIN thì không bị chặn theo chi nhánh — chủ quán còn phải xử lý được sự cố ở chi nhánh khác
+    const otherTable = await makeTable(otherBranch.id)
+    const otherReservation = await book(otherTable.id, 'Khách chi nhánh khác')
+    const asAdmin = await act(otherReservation.id, 'confirm').expect(201)
+    expect(asAdmin.body.data.status).toBe('CONFIRMED')
   })
 
   it('không có đường đổi trạng thái tuỳ ý (PATCH status)', async () => {

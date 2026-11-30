@@ -1,4 +1,10 @@
-import { nextReservationStatus, reservationActionsFor } from './reservation-state'
+import {
+  canApplyDeposit,
+  canApplyPaymentFailure,
+  nextReservationStatus,
+  releasesReservedTable,
+  reservationActionsFor,
+} from './reservation-state'
 
 /**
  * Ma trận vòng đời đặt bàn (ticket #01).
@@ -56,5 +62,46 @@ describe('ma trận chuyển trạng thái đặt bàn', () => {
 
   it('hành động lạ không làm gì cả (không đoán bừa)', () => {
     expect(nextReservationStatus('TELEPORT' as any, 'PENDING' as any)).toBeNull()
+  })
+})
+
+/**
+ * Nhả bàn không phải chuyện của riêng ai: nếu quy tắc nằm rải ở nơi ghi trạng thái thì các đường
+ * ghi khác nhau sẽ nhả bàn khác nhau, và có đường quên nhả ⇒ bàn chết vĩnh viễn.
+ */
+describe('bàn được nhả khi lượt đi tới trạng thái kết thúc nào', () => {
+  it('chỉ nhả khi không còn khách ngồi', () => {
+    expect(releasesReservedTable('CANCELLED')).toBe(true)
+    expect(releasesReservedTable('NO_SHOW')).toBe(true)
+  })
+
+  it('không nhả khi khách đã vào bàn hoặc đã ăn xong (đóng bàn là việc của luồng bàn)', () => {
+    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED']) {
+      expect(releasesReservedTable(status)).toBe(false)
+    }
+  })
+})
+
+/**
+ * Đường ghi của thanh toán cọc. IPN VNPay có thể về muộn hoặc gửi lại, nên "cứ ghi DEPOSITED" là
+ * cách hồi sinh một lượt đã huỷ/đã hoàn tất.
+ */
+describe('thanh toán cọc chỉ ghi được khi lượt còn chờ', () => {
+  it('nhận cọc cho lượt còn chờ, và cho IPN gửi lại', () => {
+    expect(canApplyDeposit('PENDING')).toBe(true)
+    expect(canApplyDeposit('DEPOSITED')).toBe(true)
+  })
+
+  it('không nhận cọc cho lượt đã đi tiếp hoặc đã kết thúc', () => {
+    for (const status of ['CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED', 'NO_SHOW']) {
+      expect(canApplyDeposit(status)).toBe(false)
+    }
+  })
+
+  it('chỉ huỷ lượt vì cọc hỏng khi lượt còn chờ', () => {
+    expect(canApplyPaymentFailure('PENDING')).toBe(true)
+    for (const status of ['DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED', 'NO_SHOW']) {
+      expect(canApplyPaymentFailure(status)).toBe(false)
+    }
   })
 })

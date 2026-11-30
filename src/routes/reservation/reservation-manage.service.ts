@@ -58,6 +58,14 @@ export class ReservationManageService {
    *     `check_in_time` không bị ghi đè.
    */
   async transition(id: number, action: reservationActionType, user: { userId: number; roleName: string }) {
+    /**
+     * Token GUEST mang `userId = Guest.id`, không phải `User.id` (xem cảnh báo ở `branch.resolver.ts`),
+     * nên để nó đi tiếp thì phép tra bảng `User` bên dưới có ngày khớp sang một nhân viên cùng id.
+     * Năm route này là thao tác của lễ tân; tầng quyền vốn không cấp `RESERVATION` cho khách
+     * (`create-permissions.ts`), chặn thêm ở đây để một lần cấp nhầm quyền không thành ghi nhầm người.
+     */
+    if (user.roleName === roleName.GUEST) throw ForbiddenAccessException
+
     const branchId = await resolveBranchScope(this.prismaService, { userId: user.userId, roleName: user.roleName })
     const reservation = await this.reservationRepo.findByIdInBranch(id, branchId)
     if (!reservation) throw NotFoundReservationException

@@ -18,9 +18,9 @@ import { ReservationType } from '@/shared/models/shared-reservation.model'
 import { generateForVnp_TxnRef } from '@/shared/helper'
 import { TypeToOrderStatus } from '@/shared/constants/order.constant'
 import { TableStatus } from '@/shared/constants/table.constant'
-import { Prisma, ReservationStatus } from '@prisma/client'
+import { Prisma, Reservation, ReservationStatus } from '@prisma/client'
 import { AuditLogService } from '@/shared/service/audit-log.service'
-import { reservationAction, reservationActionType } from './reservation-state'
+import { releasesReservedTable, reservationAction, reservationActionType } from './reservation-state'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException } from './reservation.error'
 import { CustomerRepo } from '@/routes/customer/customer.repo'
@@ -351,7 +351,7 @@ export class ReservationRepo {
     next,
     actor,
   }: {
-    reservation: { id: number; status: string; tableNodeId: number; branchId: number; check_in_time: Date | null }
+    reservation: Pick<Reservation, 'id' | 'status' | 'tableNodeId' | 'branchId' | 'check_in_time'>
     action: reservationActionType
     next: reservationStatusType
     actor: { userId: number; roleName?: string | null }
@@ -375,7 +375,7 @@ export class ReservationRepo {
       // Không tới / huỷ ⇒ bàn đang bị giữ cho lượt này phải về trống, nếu không bàn chết vĩnh viễn.
       // Chỉ nhả khi bàn ĐANG là RESERVED: bàn đã có khách ngồi (OCCUPIED) thì việc đóng bàn là của
       // luồng bàn (table-node), không phải của lượt đặt bàn.
-      if (action === reservationAction.CANCEL || action === reservationAction.NO_SHOW) {
+      if (releasesReservedTable(next)) {
         await tx.tableNode.updateMany({
           where: { id: reservation.tableNodeId, status: TableStatus.RESERVED },
           data: { status: TableStatus.AVAILABLE },
