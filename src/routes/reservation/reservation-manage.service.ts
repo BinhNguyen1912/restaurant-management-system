@@ -7,6 +7,8 @@ import { ForbiddenAccessException, NotFoundReservationException } from './reserv
 import { PrismaService } from '@/shared/service/prisma.service'
 import { resolveBranchScope } from '@/shared/service/branch.resolver'
 import { nextReservationStatus, reservationActionType, reservationActionsFor } from './reservation-state'
+import { reservationStatusType } from '@/shared/constants/reservation.constant'
+import { Prisma } from '@prisma/client'
 
 @Injectable()
 export class ReservationManageService {
@@ -15,9 +17,12 @@ export class ReservationManageService {
     private readonly prismaService: PrismaService,
   ) {}
 
-  private buildStaffWhere(query: StaffReservationQueryType) {
-    const where: any = {}
+  private buildStaffWhere(query: StaffReservationQueryType, branchId?: number) {
+    // Lượt đã xoá mềm không thuộc màn hình lễ tân; thiếu điều kiện này thì danh sách có dòng bấm
+    // vào là 404.
+    const where: Prisma.ReservationWhereInput = { deletedAt: null }
 
+    if (branchId !== undefined) where.branchId = branchId
     if (query.userId) where.userId = query.userId
     if (query.status) where.status = query.status
     if (query.customerPhone) where.customerPhone = { contains: query.customerPhone }
@@ -39,12 +44,42 @@ export class ReservationManageService {
 
     return where
   }
+
+  /**
+   * Danh sách cho màn hình lễ tân (ticket #04 / plan §F1 lát cắt 4).
+   *
+   * Ba khác biệt so với danh sách của khách, đều cố ý:
+   *  - lọc theo **chi nhánh**, không theo người tạo: lượt do lễ tân ca khác nhận vẫn phải hiện.
+   *    Lọc theo `userId` (như đường của khách) thì màn hình của tôi chỉ thấy lượt tôi nhận.
+   *  - sắp theo **giờ khách tới**: lễ tân đọc từ trên xuống để biết ai sắp tới; thứ tự ghi không
+   *    nói được gì.
+   *  - mỗi dòng kèm `allowedActions` lấy từ ma trận của #01, để FE chỉ hiện nút hợp trạng thái và
+   *    không phải chép lại ma trận (chép rồi là lệch).
+   */
   async list(query: StaffReservationQueryType, user: AccessTokenPayload) {
-    if (user.roleName != roleName.USER) {
-      throw ForbiddenAccessException
+    if (user.roleName === roleName.GUEST) throw ForbiddenAccessException
+
+    const branchId = await resolveBranchScope(
+      this.prismaService,
+      { userId: user.userId, roleName: user.roleName },
+      query.branchId,
+    )
+    const where = this.buildStaffWhere(query, branchId)
+    const result = await this.reservationRepo.list(
+      {
+        ...query,
+        orderBy: query.orderBy ?? 'reservationTime',
+        orderDirection: query.orderDirection ?? 'asc',
+      },
+      where,
+    )
+    return {
+      ...result,
+      data: (result.data as { status: reservationStatusType }[]).map((row) => ({
+        ...row,
+        allowedActions: reservationActionsFor(row.status),
+      })),
     }
-    const where = await this.buildStaffWhere(query)
-    return await this.reservationRepo.list(query, where)
   }
 
   /**

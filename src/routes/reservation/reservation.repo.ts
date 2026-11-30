@@ -540,7 +540,7 @@ export class ReservationRepo {
   }
 
   async list(query: ReservationQueryType, where: Prisma.ReservationWhereInput) {
-    const { limit, page, orderBy } = query
+    const { limit, page, orderBy, orderDirection } = query
     const skip = (page - 1) * limit
     const take = limit
     const [data, total] = await Promise.all([
@@ -548,6 +548,9 @@ export class ReservationRepo {
         where,
         skip,
         take,
+        // Không truyền `orderBy` xuống thì database trả thứ tự tuỳ ý, và màn hình lễ tân hiện danh
+        // sách lộn xộn dù dữ liệu đúng (ticket #04). Mặc định giữ nguyên thứ tự cũ của đường khách.
+        orderBy: { [orderBy ?? 'createdAt']: orderDirection ?? 'desc' },
         include: {
           tableNode: {
             select: {

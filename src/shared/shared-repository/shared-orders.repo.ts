@@ -1,4 +1,5 @@
 import { toMoneyNumbers } from '@/shared/service/money-serializer'
+import { activeHoldWhere } from '@/routes/reservation/reservation-slot'
 import { computeOrderMoney } from '@/shared/service/order-money'
 import { CACHE_KEYS } from '@/cache/cache.constant'
 import { CacheService } from '@/cache/services/cache.service'
@@ -461,8 +462,15 @@ export class SharedOrdersRepo {
       throw new BadRequestException(`Bàn ${table.name || table.id} không khả dụng. Vui lòng chọn bàn khác!`)
     }
 
-    if (table.status === TableStatus.RESERVED && slotOwner !== 'reservation') {
-      throw new BadRequestException(`Bàn ${table.name || table.id} đã được đặt trước. Vui lòng chọn bàn khác!`)
+    if (slotOwner !== 'reservation') {
+      /**
+       * Không đọc cờ `RESERVED` (ticket #04): cờ đó bật cho **mọi** lượt chưa kết thúc, kể cả lượt
+       * tuần sau, và tắt ngay khi lễ tân mở bàn — đúng lúc cần chặn nhất. Câu hỏi đúng là "bàn này
+       * đang chờ khách đặt trước nào chưa vào bàn không". Khách của lượt đã vào bàn (`CHECKED_IN`)
+       * không bị chặn, nếu không chính cổng này đuổi khách của mình ra khỏi bàn.
+       */
+      const hold = await tx.reservation.findFirst({ where: activeHoldWhere(table.id), select: { id: true } })
+      if (hold) throw new BadRequestException(`Bàn ${table.name || table.id} đã được đặt trước. Vui lòng chọn bàn khác!`)
     }
 
     return {
@@ -1612,8 +1620,11 @@ export class SharedOrdersRepo {
         if (target.status === TableStatus.OUT_OF_SERVICE) {
           throw new BadRequestException('Error.TableBrokenOrUnavailable')
         }
-        // Bàn đã đặt trước cho khách khác: chiếm là mất lượt đặt của họ.
-        if (target.status === TableStatus.RESERVED) throw new BadRequestException('Error.TargetTableReserved')
+        // Bàn đang chờ khách đặt trước tới: chiếm là mất lượt của họ. Không đọc cờ `RESERVED` —
+        // cờ bật cho cả lượt tuần sau và tắt khi bàn được mở, nên nó vừa chặn oan vừa bỏ lọt
+        // (ticket #04). Khách của lượt đã vào bàn (`CHECKED_IN`) không nằm trong nhóm chặn.
+        const hold = await tx.reservation.findFirst({ where: activeHoldWhere(target.id), select: { id: true } })
+        if (hold) throw new BadRequestException('Error.TargetTableReserved')
         if (target.openedAt || target.status === TableStatus.OCCUPIED) {
           throw new ConflictException('Error.TargetTableNotAvailable')
         }
@@ -1625,7 +1636,9 @@ export class SharedOrdersRepo {
             deletedAt: null,
             branchId: current.branchId,
             openedAt: null,
-            status: TableStatus.AVAILABLE,
+            // `RESERVED` nhận được: bàn có lượt cho khung giờ khác vẫn phục vụ khách vãng lai được.
+            // Chỗ chặn thật là kiểm khung giờ đang chạy ở trên, không phải cái cờ này (ticket #04).
+            status: { in: [TableStatus.AVAILABLE, TableStatus.RESERVED] },
           },
           data: {
             status: TableStatus.OCCUPIED,

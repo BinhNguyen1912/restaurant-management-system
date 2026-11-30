@@ -81,10 +81,10 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
   }
 
   /** lượt đặt bàn mới đi qua API thật (không đặt món trước ⇒ không có cọc) */
-  const book = async (tableNodeId: number, customerName = 'Khách E2E') => {
+  const book = async (tableNodeId: number, customerName = 'Khách E2E', headers = auth()) => {
     const res = await api()
       .post('/reservation')
-      .set(auth())
+      .set(headers)
       .send({
         customerName,
         customerPhone: '0900000000',
@@ -107,6 +107,85 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
 
   const act = (id: number, action: string, headers = auth()) =>
     api().post(`/reservation/${id}/${action}`).set(headers).send({})
+
+  /** ngày mai, để mọi lượt dựng trong test rơi vào một cửa sổ ngày xác định */
+  const tomorrow = (hour = 0) => {
+    const day = new Date(Date.now() + 24 * 60 * 60 * 1000)
+    day.setHours(hour, 0, 0, 0)
+    return day
+  }
+  const tomorrowWindow = () => ({ fromDate: tomorrow(0).toISOString(), toDate: tomorrow(23).toISOString() })
+
+  /** một lễ tân khác của cùng chi nhánh — lượt người khác nhận vẫn phải hiện trên màn hình của mình */
+  const makeColleague = async (branchId: number, label: string) => {
+    const hashing = app.get(HashingService)
+    const staffRole = await prisma.role.findFirstOrThrow({ where: { name: 'STAFF' } })
+    const user = await prisma.user.create({
+      data: {
+        email: `e2e.reservation.${label}.${Date.now()}@order.com`,
+        password: await hashing.hashPassword('123456'),
+        name: `Lễ tân ${label}`,
+        status: 'ACTIVE',
+        branchId,
+        roleId: staffRole.id,
+      },
+    })
+    createdUserIds.push(user.id)
+    const login = await api().post('/auth/login').send({ email: user.email, password: '123456' }).expect(201)
+    return { userId: user.id, auth: { Authorization: `Bearer ${login.body.accessToken}` } }
+  }
+
+  /**
+   * Màn hình lễ tân đọc đúng thứ nó cần (ticket #04).
+   *
+   * Ba thứ dễ hỏng và đều im lặng: lọc theo *người tạo* thay vì theo chi nhánh (màn hình của tôi chỉ
+   * thấy lượt tôi nhận), trả về thứ tự tuỳ database (không sắp theo giờ), và không nói được nút nào
+   * bấm được ở trạng thái hiện tại (FE phải chép lại ma trận trạng thái, rồi lệch).
+   */
+  it('danh sách lễ tân: đủ lượt của chi nhánh, sắp theo giờ, mỗi dòng kèm hành động bấm được', async () => {
+    const admin = await prisma.user.findUniqueOrThrow({ where: { id: adminUserId }, select: { branchId: true } })
+    const colleague = await makeColleague(admin.branchId!, 'ca-toi')
+
+    const late = await book((await makeTable()).id, 'Lễ tân ca tối', colleague.auth)
+    const early = await book((await makeTable()).id, 'Lễ tân ca sáng')
+    await prisma.reservation.update({ where: { id: late.id }, data: { reservationTime: tomorrow(19) } })
+    await prisma.reservation.update({ where: { id: early.id }, data: { reservationTime: tomorrow(11) } })
+
+    const res = await api()
+      .get('/reservation/listReservation')
+      .query({ ...tomorrowWindow(), limit: 100 })
+      .set(auth())
+      .expect(200)
+
+    const rows = res.body.data as { id: number; customerName: string; status: string; allowedActions: string[] }[]
+    const names = rows.map((row) => row.customerName)
+    expect(names).toContain('Lễ tân ca sáng')
+    expect(names).toContain('Lễ tân ca tối')
+    // sắp theo giờ khách tới, không theo thứ tự ghi
+    expect(names.indexOf('Lễ tân ca sáng')).toBeLessThan(names.indexOf('Lễ tân ca tối'))
+
+    // nút trên màn hình lấy từ ma trận của #01, không chép lại ở FE
+    const earlyRow = rows.find((row) => row.id === early.id)!
+    expect(earlyRow.allowedActions.sort()).toEqual(['CANCEL', 'CONFIRM', 'NO_SHOW'])
+    const lateRow = rows.find((row) => row.id === late.id)!
+    expect(lateRow.allowedActions.sort()).toEqual(['CANCEL', 'CONFIRM', 'NO_SHOW'])
+  })
+
+  it('danh sách lễ tân lọc được theo trạng thái đã cọc (DEPOSITED)', async () => {
+    const table = await makeTable()
+    const reservation = await book(table.id, 'Khách đã cọc lọc')
+    await prisma.reservation.update({ where: { id: reservation.id }, data: { status: 'DEPOSITED' } })
+
+    const res = await api()
+      .get('/reservation/listReservation')
+      .query({ ...tomorrowWindow(), status: 'DEPOSITED', limit: 100 })
+      .set(auth())
+      .expect(200)
+
+    const rows = res.body.data as { id: number; status: string }[]
+    expect(rows.map((row) => row.id)).toContain(reservation.id)
+    expect(rows.every((row) => row.status === 'DEPOSITED')).toBe(true)
+  })
 
   it('đi hết vòng đời: chờ → xác nhận → vào bàn → hoàn tất', async () => {
     const table = await makeTable()
@@ -247,6 +326,14 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
     await act(reservation.id, 'confirm', outsiderAuth).expect(404)
     const after = await prisma.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
     expect(after.status).toBe('PENDING')
+
+    // màn hình lễ tân của chi nhánh khác cũng không được thấy lượt này
+    const outsiderList = await api()
+      .get('/reservation/listReservation')
+      .query({ ...tomorrowWindow(), limit: 100 })
+      .set(outsiderAuth)
+      .expect(200)
+    expect((outsiderList.body.data as { id: number }[]).map((row) => row.id)).not.toContain(reservation.id)
 
     // ADMIN thì không bị chặn theo chi nhánh — chủ quán còn phải xử lý được sự cố ở chi nhánh khác
     const otherTable = await makeTable(otherBranch.id)

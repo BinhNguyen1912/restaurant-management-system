@@ -71,6 +71,9 @@ export const ReservationBaseQuerySchema = PaginationQuerySchema.extend({
       reservationStatus.NO_SHOW,
       reservationStatus.CONFIRMED,
       reservationStatus.PENDING,
+      // Đã cọc là trạng thái phổ biến nhất của một lượt đặt bàn có đặt món trước; thiếu nó thì màn
+      // hình lễ tân không lọc được đúng nhóm khách đã trả tiền (ticket #04).
+      reservationStatus.DEPOSITED,
     ])
     .optional(),
 
@@ -82,6 +85,10 @@ export const StaffReservationQuerySchema = ReservationBaseQuerySchema.extend({
   customerPhone: z.string().optional(),
   tableNodeId: z.coerce.number().optional(),
   includeSensitive: z.boolean().default(false),
+  /** chi nhánh lễ tân đang xem; người không phải ADMIN luôn bị ép về chi nhánh của mình */
+  branchId: z.coerce.number().optional(),
+  /** danh sách lễ tân sắp theo giờ khách tới, không theo thứ tự ghi */
+  orderBy: z.enum(['createdAt', 'id', 'reservationTime']).optional(),
 })
 
 export const ReservationQuerySchema = z.union([ReservationBaseQuerySchema, StaffReservationQuerySchema])

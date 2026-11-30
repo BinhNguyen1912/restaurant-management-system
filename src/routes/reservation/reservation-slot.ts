@@ -1,3 +1,4 @@
+import { Prisma, ReservationStatus } from '@prisma/client'
 import { reservationStatus, reservationStatusType } from '@/shared/constants/reservation.constant'
 
 /**
@@ -41,4 +42,52 @@ export function reservationSlotWindow(start: Date): { start: Date; end: Date } {
 export function reservationOverlapRange(start: Date): { gt: Date; lt: Date } {
   const { end } = reservationSlotWindow(start)
   return { gt: new Date(start.getTime() - reservationSlotMinutes * 60_000), lt: end }
+}
+
+/**
+ * Những lượt đang chiếm bàn **ngay tại thời điểm `at`** (ticket #04).
+ *
+ * Khung giờ `[start, start + thời lượng)` đang chạy quanh `at` khi `start ≤ at < start + thời lượng`,
+ * tức `at − thời lượng < start ≤ at`. Đầu dưới **mở**: lượt `17:00–19:00` vừa nhả bàn lúc 19:00 thì
+ * không còn giữ bàn của lượt 19:00. Đầu trên **đóng**: khách tới đúng giờ vẫn đang giữ bàn.
+ *
+ * Khác `reservationOverlapRange`: hàm kia trả lời "hai lượt có chồng lấn không" cho lúc **tạo** lượt
+ * mới; hàm này trả lời "cái bàn có đang bận không" cho lúc **phục vụ tại chỗ**.
+ */
+export function reservationHeldAtRange(at: Date): { gt: Date; lte: Date } {
+  return { gt: new Date(at.getTime() - reservationSlotMinutes * 60_000), lte: at }
+}
+
+/**
+ * Trạng thái còn **giữ chỗ cho khách chưa tới** — cổng phục vụ tại chỗ (ticket #04).
+ *
+ * Khác `reservationSlotHoldingStatuses` đúng một chỗ: `CHECKED_IN` không nằm ở đây. Khách đã vào
+ * bàn thì cái bàn là của họ — chặn đơn của chính họ là đuổi khách của mình khỏi bàn. Còn lượt
+ * `PENDING`/`DEPOSITED`/`CONFIRMED` thì bàn vẫn đang chờ người khác tới.
+ */
+export const reservationSeatingBlockStatuses: reservationStatusType[] = [
+  reservationStatus.PENDING,
+  reservationStatus.DEPOSITED,
+  reservationStatus.CONFIRMED,
+]
+
+/**
+ * Điều kiện "bàn này đang bị một lượt giữ" để ba đường phục vụ tại chỗ dùng chung.
+ *
+ * Trước đây cả ba đọc cờ `TableNode.status = RESERVED`, mà cờ đó bật cho **mọi** lượt chưa kết thúc
+ * chứ không biết giờ: đặt một lượt cho tuần sau là cái bàn biến khỏi danh sách phục vụ ngay hôm nay.
+ * Hệ quả là lễ tân không xếp được khách vãng lai vào bàn có lượt buổi tối, và khách quét QR tại bàn
+ * của mình bị từ chối chỉ vì tối nay bàn đó có lượt khác.
+ *
+ * Trả về `Prisma.ReservationWhereInput` chứ không phải một hàm chạy truy vấn: ba chỗ gọi đang ở ba
+ * loại client khác nhau (`PrismaService`, `Prisma.TransactionClient`), nên chỉ chia sẻ phần luật.
+ */
+export function activeHoldWhere(tableNodeId: number, at: Date = new Date()): Prisma.ReservationWhereInput {
+  const { gt, lte } = reservationHeldAtRange(at)
+  return {
+    tableNodeId,
+    deletedAt: null,
+    status: { in: reservationSeatingBlockStatuses as ReservationStatus[] },
+    reservationTime: { gt, lte },
+  }
 }

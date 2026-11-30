@@ -2,10 +2,10 @@ import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common'
 import { ZodSerializerDto } from 'nestjs-zod'
 import {
   ReservationBodyDTO,
-  ReservationCustomerQueryDTO,
   ReservationDTO,
   ReservationParamsDTO,
   ReservationResIncludeUrlDTO,
+  StaffReservationQueryDTO,
 } from './reservation.dtos'
 import { ActiveUser } from '@/shared/decorators/active-user.decorator'
 import { Request } from 'express'
@@ -41,8 +41,8 @@ export class ReservationController {
   }
   @Get('listReservation')
   @LogAccess({ route: 'GET /reservation/listReservation' })
-  async getReservationCustomer(@Query() query: ReservationCustomerQueryDTO, @ActiveUser() user: AccessTokenPayload) {
-    return await this.reservationCustomerService.list(query, user)
+  async getReservationCustomer(@Query() query: StaffReservationQueryDTO, @ActiveUser() user: AccessTokenPayload) {
+    return await this.reservationManageService.list(query, user)
   }
 
   /** Lễ tân xác nhận với khách (PENDING/DEPOSITED → CONFIRMED) */
