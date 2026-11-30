@@ -14,6 +14,24 @@ import { removeBranches } from './helpers/remove-branches'
  * Phạm vi: những luồng tiền quan trọng nhất — sổ cái cân, ca/két có lệch, VAT trên đơn,
  * và chặn đọc chéo chi nhánh. Chạy: `npm run test:e2e` (cần DB dev đang chạy).
  */
+/** id các bản ghi test đã tạo, gom theo bảng để afterAll dọn đúng thứ tự khoá ngoại */
+type CreatedIds = {
+  shiftIds: number[]
+  userIds: number[]
+  orderIds: number[]
+  paymentIds: number[]
+  guestIds: number[]
+  areaIds: number[]
+  branchIds: number[]
+  reportEntryKeys: string[]
+  reconciliationRunIds: number[]
+  auditEntityIds: number[]
+  voucherIds: number[]
+  reservationIds: number[]
+  recipeIds: number[]
+  ingredientIds: number[]
+}
+
 describe('Finance (e2e)', () => {
   let app: INestApplication
   let prisma: PrismaService
@@ -27,7 +45,7 @@ describe('Finance (e2e)', () => {
   const hiddenRecipeIds: number[] = []
   const originalTableStates = new Map<number, { status: string; openedAt: Date | null; openedById: number | null }>()
   const createdProbeEntries: number[] = []
-  const created: { shiftIds: number[]; orderIds: number[]; paymentIds: number[]; guestIds: number[]; areaIds: number[]; branchIds: number[]; userIds: number[] } = {
+  const created: CreatedIds = {
     shiftIds: [],
     userIds: [],
     orderIds: [],
@@ -35,14 +53,13 @@ describe('Finance (e2e)', () => {
     guestIds: [],
     areaIds: [],
     branchIds: [],
-    reportEntryKeys: [] as string[],
-    reconciliationRunIds: [] as number[],
-    auditEntityIds: [] as number[],
-    voucherIds: [] as number[],
-    userIds: [] as number[],
-    reservationIds: [] as number[],
-    recipeIds: [] as number[],
-    ingredientIds: [] as number[],
+    reportEntryKeys: [],
+    reconciliationRunIds: [],
+    auditEntityIds: [],
+    voucherIds: [],
+    reservationIds: [],
+    recipeIds: [],
+    ingredientIds: [],
   }
   let originalBranchSettings: { id: number; taxRate: string; serviceChargeRate: string; pricesIncludeTax: boolean } | null = null
 
@@ -254,14 +271,16 @@ describe('Finance (e2e)', () => {
   }
 
   afterAll(async () => {
-    // Trả cấu hình chi nhánh về như cũ
-    if (originalBranchSettings) {
+    // Trả cấu hình chi nhánh về như cũ.
+    // `const` bản sao là bắt buộc: narrowing của một `let` không đi vào trong closure.
+    const branchSettingsToRestore = originalBranchSettings
+    if (branchSettingsToRestore) {
       await attempt('restore branch settings', () => prisma.branch.update({
-        where: { id: originalBranchSettings.id },
+        where: { id: branchSettingsToRestore.id },
         data: {
-          taxRate: originalBranchSettings.taxRate,
-          serviceChargeRate: originalBranchSettings.serviceChargeRate,
-          pricesIncludeTax: originalBranchSettings.pricesIncludeTax,
+          taxRate: branchSettingsToRestore.taxRate,
+          serviceChargeRate: branchSettingsToRestore.serviceChargeRate,
+          pricesIncludeTax: branchSettingsToRestore.pricesIncludeTax,
         },
       }))
     }

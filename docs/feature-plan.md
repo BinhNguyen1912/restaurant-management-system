@@ -40,6 +40,12 @@ Thêm `tsconfig.test.json` (include `src` + `test`) và một script `test:types
   không sẽ có một commit làm đỏ CI của người khác.
 - **Vì sao đứng đầu**: mọi tính năng dưới đây đều dựa vào e2e. Một test e2e có lỗi kiểu là test có
   thể đang khẳng định sai thứ mà không ai biết.
+- **Xong 2026-11-30**: `tsconfig.test.json` + `npm run test:types`, gắn vào CI sau bước `tsc --noEmit`.
+  37 lỗi kiểu ẩn đều nằm trong `test/finance.e2e-spec.ts` (annotation `created` lỗi thời, `userIds`
+  khai hai lần, `originalBranchSettings` mất narrowing trong closure) — đã sửa, không đụng `src`.
+  Kèm hai chỉnh nhỏ cùng chủ đề: `parserOptions.project` của ESLint nhận thêm `tsconfig.test.json`
+  (trước đó `npm run lint` không lint được file nào trong `test/**`), và G1 ở
+  `docs/prod-readiness-plan.md` §1.1 thêm `test:types`.
 
 ### F1 — Vòng đời đặt bàn (4–5 ngày)
 
