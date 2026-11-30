@@ -6,6 +6,7 @@ import { Prisma, ReservationStatus } from '@prisma/client'
 import { OrderStatus } from '../constants/order.constant'
 import { ReservationType } from '../models/shared-reservation.model'
 import { EmailService } from '../service/email.service'
+import { LedgerPostingService } from '../service/ledger-posting.service'
 import { TableStatus } from '../constants/table.constant'
 import {
   releaseTableIfNoOtherHolder,
@@ -20,6 +21,7 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
   constructor(
     private readonly prismaService: PrismaService,
     private readonly emailService: EmailService,
+    private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
   async handleSuccess({
@@ -54,8 +56,30 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
       })
       const reservation: ReservationType = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } })
       if (written.count === 0) {
+        /**
+         * Cọc về muộn, sau khi lượt đã đóng (huỷ / khách không tới / đã hoàn tất). Bút toán nhận cọc
+         * vừa ghi xong ở `vnpay.service` và KHÔNG bị rollback khi handler bỏ qua, nên nếu chỉ ghi log
+         * thì tiền của khách nằm lại quán mà không có gì trỏ tới (ticket #03).
+         *
+         * Hoàn lại, không tự phạt: lượt đã có quyết định về tiền cọc từ trước, áp thêm một khoản phạt
+         * cho lần thanh toán đến sau là quyết định của người, không phải của một IPN đến muộn.
+         * Khoá idempotent theo payment để IPN gửi lại không sinh bút toán thứ hai.
+         */
         this.logger.warn(
-          `Reservation #${reservationId}: bỏ qua cọc VNPay (txn ${vnpTxnRef}) vì lượt đang ở ${reservation.status}.`,
+          `Reservation #${reservationId}: cọc VNPay (txn ${vnpTxnRef}) về sau khi lượt đã ở ${reservation.status} — hoàn lại cho khách.`,
+        )
+        const paymentIds = Array.from(
+          new Set(orders.map((order) => order.paymentId).filter((id): id is number => typeof id === 'number')),
+        )
+        const { branchId } = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId }, select: { branchId: true } })
+        await this.ledgerPosting.refundReservationDeposit(
+          {
+            reservationId,
+            branchId,
+            reason: `Hoàn cọc VNPay về muộn (txn ${vnpTxnRef}) vì lượt đã ${reservation.status}`,
+            keySuffix: `:payment:${paymentIds.join('-') || vnpTxnRef}`,
+          },
+          tx,
         )
         return
       }

@@ -21,6 +21,8 @@ type OrderFixture = {
   branchId: number
   grandTotal: number
   depositAmount: number | null
+  /** số dư cọc còn trên sổ — mặc định bằng `depositAmount`; 0 nghĩa là cọc đã bị phạt/hoàn (ticket #03) */
+  depositLiability?: number
   depositPaymentStatus: string
   depositPaymentAmount: number
 }
@@ -44,9 +46,14 @@ function makeOrder(fixture: OrderFixture) {
       method: 'CASH',
     },
     reservation:
-      fixture.depositAmount === null ? null : { depositAmount: new Prisma.Decimal(fixture.depositAmount) },
+      fixture.depositAmount === null
+        ? null
+        : { id: reservationIdOf(fixture), depositAmount: new Prisma.Decimal(fixture.depositAmount) },
   }
 }
+
+/** id lượt đặt bàn trong fixture: chỉ cần ổn định để mock sổ trả đúng số dư của từng đơn */
+const reservationIdOf = (fixture: OrderFixture) => fixture.id + 1000
 
 function makeRepo(fixtures: OrderFixture[]) {
   const orders = fixtures.map(makeOrder)
@@ -77,7 +84,16 @@ function makeRepo(fixtures: OrderFixture[]) {
     socket: { findFirst: jest.fn(async () => null) },
   }
 
-  const ledgerPosting = { postEntry: jest.fn(async () => ({ entryId: 1 })) }
+  const ledgerPosting = {
+    postEntry: jest.fn(async () => ({ entryId: 1 })),
+    // Số cọc được trừ vào hoá đơn đọc từ SỔ, không từ `depositAmount` của lượt (ticket #03): mock
+    // trả min(phần hoá đơn dùng được, số dư cọc mà fixture khai).
+    deductibleReservationDeposit: jest.fn(async ({ reservationId }: { reservationId: number }) => {
+      const fixture = fixtures.find((item) => reservationIdOf(item) === reservationId)
+      const liability = fixture?.depositLiability ?? fixture?.depositAmount ?? 0
+      return new Prisma.Decimal(Math.min(Math.min(fixture?.depositAmount ?? 0, fixture?.grandTotal ?? 0), liability))
+    }),
+  }
   const cogsService = { postOrderCogs: jest.fn(async () => undefined) }
 
   const repo = new OrdersRepo(prismaService as never, ledgerPosting as never, {} as never, cogsService as never)
@@ -230,6 +246,34 @@ describe('OrdersRepo.payOrdersByGuest — đơn đã đặt cọc', () => {
 
     expect(tx.payment.updateMany.mock.calls[0][0].where.id.in).toEqual([93])
     expect(createdPayments).toHaveLength(0)
+  })
+
+  it('cọc đã bị phạt khi lượt huỷ: thu ĐỦ hoá đơn qua Payment mới, không trừ lại khoản cọc đã mất', async () => {
+    const { repo, tx, ledgerPosting, createdPayments } = makeRepo([
+      {
+        id: 11,
+        paymentId: 94,
+        branchId: 1,
+        grandTotal: 400_000,
+        depositAmount: 300_000,
+        // cọc đã thành phạt cọc: sổ còn 0, nên hoá đơn không được trừ nó
+        depositLiability: 0,
+        depositPaymentStatus: PaymentStatus.SUCCESS,
+        depositPaymentAmount: 300_000,
+      },
+    ])
+
+    await repo.payOrdersByGuest({ guestId: 5, updatedById: 3 })
+
+    // Payment của cọc đang SUCCESS nên không bị lật; tiền của hoá đơn đi qua Payment mới đủ 100%
+    expect(tx.payment.updateMany).not.toHaveBeenCalled()
+    expect(createdPayments).toHaveLength(1)
+    expect(createdPayments[0].amount.toString()).toBe('400000')
+
+    const lines = postedLines(ledgerPosting)
+    expect(lines.some((line) => line.accountCode === 'DEPOSIT_LIABILITY')).toBe(false)
+    expect(lines.find((line) => line.accountCode === 'CASH' && line.direction === 'DEBIT')?.amount.toString()).toBe('400000')
+    expect(sumOf(lines, 'DEBIT').equals(sumOf(lines, 'CREDIT'))).toBe(true)
   })
 })
 

@@ -17,18 +17,19 @@ export type depositExitTreatmentType = 'FORFEIT' | 'REFUND' | 'NONE'
  *
  * Số tiền **không** phải tham số của quyết định: hàm chỉ nói *cách*, còn *bao nhiêu* đọc từ sổ
  * (`LedgerPostingService.reservationDepositLiability`) vì cọc có thể đã được tất toán một phần.
+ * Lượt chưa thu được đồng cọc nào thì số dư bằng 0 và không bút toán nào được ghi — chốt chặn nằm
+ * ở sổ, không ở cột `depositAmount` của lượt.
  */
 export function depositExitTreatment({
   status,
   kind,
-  depositAmount,
 }: {
   status: reservationStatusType
   kind: depositKindType
-  depositAmount: number | null
 }): depositExitTreatmentType {
   const isFailed = status === reservationStatus.CANCELLED || status === reservationStatus.NO_SHOW
   if (!isFailed) return 'NONE'
-  if (depositAmount === null || depositAmount <= 0) return 'NONE'
-  return kind === depositKind.PREPAYMENT ? 'REFUND' : 'FORFEIT'
+  // Chỉ `SECURITY` mới là mất cọc. Mọi giá trị khác — kể cả giá trị lạ do dữ liệu cũ — đi theo
+  // hướng trả lại tiền: không hiểu bản chất khoản cọc thì không được tự giữ tiền của khách.
+  return kind === depositKind.SECURITY ? 'FORFEIT' : 'REFUND'
 }

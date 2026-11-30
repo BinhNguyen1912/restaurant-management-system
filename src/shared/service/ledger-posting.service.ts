@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
-import { Prisma } from '@prisma/client'
+import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common'
+import { PaymentStatus, Prisma } from '@prisma/client'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { computeDepositSettlementAmount } from '@/shared/service/deposit-settlement'
 import { checkBalanced, LedgerLineLike } from '@/shared/service/ledger-balance'
@@ -116,6 +116,8 @@ const isUniqueViolation = (error: unknown): boolean =>
  */
 @Injectable()
 export class LedgerPostingService {
+  private readonly logger = new Logger(LedgerPostingService.name)
+
   constructor(private readonly prismaService: PrismaService) {}
 
   /**
@@ -137,7 +139,14 @@ export class LedgerPostingService {
     })
     if (!reservation) return null
 
-    const amount = computeDepositSettlementAmount(reservation.depositAmount, input.grandTotal)
+    const amount = await this.deductibleReservationDeposit(
+      {
+        reservationId: input.reservationId,
+        depositAmount: reservation.depositAmount,
+        grandTotal: input.grandTotal,
+      },
+      tx,
+    )
     if (amount.lessThanOrEqualTo(0)) return null
 
     return this.postEntry(
@@ -157,6 +166,51 @@ export class LedgerPostingService {
   }
 
   /**
+   * Số tiền cọc **được trừ vào hoá đơn** của một lượt đặt bàn.
+   *
+   * Lượt đã có bút toán nhận cọc thì sổ là nguồn sự thật: cọc đã bị phạt/hoàn (ticket #03) thì số dư
+   * bằng 0, nên không được tất toán nó thành doanh thu lần nữa và cũng không được trừ vào hoá đơn
+   * (trừ đi là vừa giảm tiền phải thu vừa ghi doanh thu hai lần cho cùng một khoản tiền).
+   *
+   * Lượt KHÔNG có bút toán nhận cọc nào là dữ liệu cũ, có trước sổ cái: giữ nguyên cách tính theo
+   * `depositAmount` để không đổi hành vi của những lượt đó.
+   */
+  async deductibleReservationDeposit(
+    input: {
+      reservationId: number
+      depositAmount: Prisma.Decimal.Value | number | null
+      grandTotal: Prisma.Decimal.Value | number
+    },
+    tx?: Prisma.TransactionClient,
+  ): Promise<Prisma.Decimal> {
+    const wanted = computeDepositSettlementAmount(input.depositAmount, input.grandTotal)
+    if (wanted.lessThanOrEqualTo(0)) return new Prisma.Decimal(0)
+    if (!(await this.hasReservationDepositReceipt(input.reservationId, tx))) return wanted
+    return Prisma.Decimal.min(
+      wanted,
+      await this.reservationDepositLiability({ reservationId: input.reservationId }, tx),
+    )
+  }
+
+  /** Lượt này đã có lần thu cọc nào vào sổ chưa (bút toán `RESERVATION_DEPOSIT` đã POSTED). */
+  private async hasReservationDepositReceipt(reservationId: number, tx?: Prisma.TransactionClient): Promise<boolean> {
+    const { orderIds, paymentIds } = await this.depositScope(reservationId, tx)
+    const filters: Prisma.LedgerEntryWhereInput[] = []
+    if (paymentIds.length > 0) filters.push({ refId: { in: paymentIds } })
+    if (orderIds.length > 0) filters.push({ lines: { some: { orderId: { in: orderIds } } } })
+    if (filters.length === 0) return false
+
+    const client = (tx ?? this.prismaService) as unknown as {
+      ledgerEntry: { findFirst: (args: any) => Promise<{ id: number } | null> }
+    }
+    const found = await client.ledgerEntry.findFirst({
+      where: { refType: 'RESERVATION_DEPOSIT', status: 'POSTED', OR: filters },
+      select: { id: true },
+    })
+    return found !== null
+  }
+
+  /**
    * Số dư tiền cọc **còn nợ khách** của một lượt đặt bàn, đọc từ sổ cái (ticket #03).
    *
    * Số tiền phạt cọc / hoàn cọc không được đọc từ `Reservation.depositAmount`: cọc đã nhận một
@@ -165,19 +219,25 @@ export class LedgerPostingService {
    * khoản tiền, đúng cái bẫy mà đợt cọc trước đã mắc (docs/prod-readiness-plan.md §0.2).
    *
    * Phạm vi một lượt đặt bàn = các dòng `DEPOSIT_LIABILITY` của những đơn thuộc lượt đó (lúc nhận
-   * cọc và lúc tất toán đều gắn `orderId`), cộng các bút toán phạt/hoàn của chính lượt
-   * (`refId` = mã lượt), vì chúng không thuộc về một đơn riêng nào.
+   * cọc và lúc tất toán đều gắn `orderId`), các dòng mang payment của lượt (bút toán cũ chưa gắn
+   * `orderId` — cùng đường dự phòng như `shared-orders.repo.ts`), cộng các bút toán phạt/hoàn của
+   * chính lượt (`refId` = mã lượt), vì chúng không thuộc về một đơn riêng nào.
+   *
+   * Đơn đã xoá mềm vẫn tính: bút toán của nó vẫn là tiền của lượt này, bỏ nó ra thì số dư về 0 và
+   * khoản nợ khách bị treo vĩnh viễn ở tài khoản chung.
    */
   async reservationDepositLiability(
-    input: { reservationId: number; orderIds: number[] },
+    input: { reservationId: number },
     tx?: Prisma.TransactionClient,
   ): Promise<Prisma.Decimal> {
+    const { orderIds, paymentIds } = await this.depositScope(input.reservationId, tx)
     const scopes: Prisma.LedgerLineWhereInput[] = [
       {
         entry: { refType: { in: ['RESERVATION_DEPOSIT_FORFEIT', 'RESERVATION_DEPOSIT_REFUND'] }, refId: input.reservationId },
       },
     ]
-    if (input.orderIds.length > 0) scopes.push({ orderId: { in: input.orderIds } })
+    if (orderIds.length > 0) scopes.push({ orderId: { in: orderIds } })
+    if (paymentIds.length > 0) scopes.push({ paymentId: { in: paymentIds } })
 
     const client = (tx ?? this.prismaService) as unknown as {
       ledgerLine: { findMany: (args: any) => Promise<{ direction: 'DEBIT' | 'CREDIT'; amount: Prisma.Decimal }[]> }
@@ -191,10 +251,39 @@ export class LedgerPostingService {
       select: { direction: true, amount: true },
     })
 
-    return lines.reduce(
-      (balance, line) => (line.direction === 'CREDIT' ? balance.add(line.amount) : balance.sub(line.amount)),
+    const balance = lines.reduce(
+      (sum, line) => (line.direction === 'CREDIT' ? sum.add(line.amount) : sum.sub(line.amount)),
       new Prisma.Decimal(0),
     )
+    // Số dư âm nghĩa là có bút toán trùng cho cùng một khoản cọc. Im lặng ở đây là để lỗi trôi qua
+    // thành một con số vô nghĩa trong báo cáo, nên nói ra.
+    if (balance.lessThan(0)) {
+      this.logger.warn(`Số dư cọc của reservation #${input.reservationId} đang âm (${balance.toString()}) — nghi bút toán trùng.`)
+    }
+    return balance
+  }
+
+  /**
+   * Đơn và payment thuộc một lượt đặt bàn — phạm vi để đọc số dư cọc.
+   *
+   * Dùng `paymentId` của đơn chứ không chỉ `orderId` của dòng sổ: bút toán cũ có thể chưa gắn
+   * `orderId` (xem `shared-orders.repo.ts`), lúc đó chỉ còn đường qua payment.
+   */
+  private async depositScope(
+    reservationId: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ orderIds: number[]; paymentIds: number[] }> {
+    const client = (tx ?? this.prismaService) as unknown as {
+      order: { findMany: (args: any) => Promise<{ id: number; paymentId: number }[]> }
+    }
+    const orders = await client.order.findMany({
+      where: { reservationId },
+      select: { id: true, paymentId: true },
+    })
+    return {
+      orderIds: orders.map((order) => order.id),
+      paymentIds: Array.from(new Set(orders.map((order) => order.paymentId))),
+    }
   }
 
   /**
@@ -208,10 +297,10 @@ export class LedgerPostingService {
    * `TAX_PAYABLE`, không hoá đơn, không vào doanh thu bán hàng.
    */
   async forfeitReservationDeposit(
-    input: { reservationId: number; orderIds: number[]; branchId: number },
+    input: { reservationId: number; branchId: number },
     tx?: Prisma.TransactionClient,
   ): Promise<PostEntryResult | null> {
-    const amount = await this.reservationDepositLiability(input, tx)
+    const amount = await this.reservationDepositLiability({ reservationId: input.reservationId }, tx)
     if (amount.lessThanOrEqualTo(0)) return null
 
     return this.postEntry(
@@ -239,12 +328,16 @@ export class LedgerPostingService {
    * Là bút toán đảo của lần nhận cọc, không đụng doanh thu: khoản trả trước chưa bao giờ là doanh
    * thu. Phần cọc đã tất toán vào hoá đơn thì không còn là nợ, nên số hoàn đúng bằng số dư còn
    * lại — hoá đơn nhỏ hơn cọc thì khách nhận lại đúng phần dư.
+   *
+   * `keySuffix` dành cho lần hoàn phát sinh **sau** lần hoàn chính của lượt (cọc VNPay về muộn sau
+   * khi lượt đã huỷ): mỗi lần như thế là một khoản tiền riêng, phải có khoá riêng, nếu không bút
+   * toán thứ hai sẽ bị chặn vì trùng `idempotencyKey` với số tiền khác.
    */
   async refundReservationDeposit(
-    input: { reservationId: number; orderIds: number[]; branchId: number; reason?: string },
+    input: { reservationId: number; branchId: number; reason?: string; keySuffix?: string },
     tx?: Prisma.TransactionClient,
   ): Promise<PostEntryResult | null> {
-    const amount = await this.reservationDepositLiability(input, tx)
+    const amount = await this.reservationDepositLiability({ reservationId: input.reservationId }, tx)
     if (amount.lessThanOrEqualTo(0)) return null
 
     const entry = await this.postEntry(
@@ -252,7 +345,7 @@ export class LedgerPostingService {
         branchId: input.branchId,
         refType: 'RESERVATION_DEPOSIT_REFUND',
         refId: input.reservationId,
-        idempotencyKey: `deposit-refund:reservation:${input.reservationId}`,
+        idempotencyKey: `deposit-refund:reservation:${input.reservationId}${input.keySuffix ?? ''}`,
         memo: input.reason ?? `Hoàn cọc reservation #${input.reservationId}`,
         lines: [
           { accountCode: 'DEPOSIT_LIABILITY', direction: 'DEBIT', amount },
@@ -262,7 +355,7 @@ export class LedgerPostingService {
       tx,
     )
 
-    await this.markDepositPaymentsRefunded({ orderIds: input.orderIds, amount, tx })
+    await this.markDepositPaymentsRefunded({ reservationId: input.reservationId, amount, tx })
     return entry
   }
 
@@ -272,17 +365,21 @@ export class LedgerPostingService {
    * Bỏ bước này thì sổ nói tiền đã về khách còn `Payment` vẫn `SUCCESS`, và lần đối soát sau sẽ đi
    * tìm một khoản tiền không còn tồn tại. Cọc đã tất toán một phần thì `Payment` chỉ
    * `PARTIALLY_REFUNDED`, không phải `REFUNDED`.
+   *
+   * Tiền hoàn được **chia** cho các lần thu cọc theo phần còn trống của từng payment, không cộng
+   * cùng một số tiền vào tất cả: lượt đặt bàn có hai lần thu cọc mà ghi mỗi payment bằng cả số hoàn
+   * là báo hai lần số tiền đã trả lại khách.
    */
   private async markDepositPaymentsRefunded({
-    orderIds,
+    reservationId,
     amount,
     tx,
   }: {
-    orderIds: number[]
+    reservationId: number
     amount: Prisma.Decimal
     tx?: Prisma.TransactionClient
   }): Promise<void> {
-    if (orderIds.length === 0) return
+    const { orderIds, paymentIds } = await this.depositScope(reservationId, tx)
     const client = (tx ?? this.prismaService) as unknown as {
       ledgerEntry: { findMany: (args: any) => Promise<{ refId: number }[]> }
       payment: {
@@ -291,26 +388,38 @@ export class LedgerPostingService {
       }
     }
 
+    const entryFilters: Prisma.LedgerEntryWhereInput[] = []
+    if (orderIds.length > 0) entryFilters.push({ lines: { some: { orderId: { in: orderIds } } } })
+    if (paymentIds.length > 0) entryFilters.push({ refId: { in: paymentIds } })
+    if (entryFilters.length === 0) return
+
     const depositEntries = await client.ledgerEntry.findMany({
-      where: { refType: 'RESERVATION_DEPOSIT', status: 'POSTED', lines: { some: { orderId: { in: orderIds } } } },
+      where: { refType: 'RESERVATION_DEPOSIT', status: 'POSTED', OR: entryFilters },
       select: { refId: true },
+      orderBy: { id: 'asc' },
     })
 
+    let left = amount
     for (const paymentId of Array.from(new Set(depositEntries.map((entry) => entry.refId)))) {
+      if (left.lessThanOrEqualTo(0)) break
       const payment = await client.payment.findUnique({
         where: { id: paymentId },
         select: { amount: true, refundedAmount: true, status: true },
       })
-      if (!payment || payment.status === 'REFUNDED') continue
+      if (!payment || payment.status === PaymentStatus.REFUNDED) continue
 
-      const refunded = Prisma.Decimal.min(new Prisma.Decimal(payment.refundedAmount).add(amount), payment.amount)
+      const taken = Prisma.Decimal.min(left, new Prisma.Decimal(payment.amount).minus(payment.refundedAmount))
+      if (taken.lessThanOrEqualTo(0)) continue
+
+      const refunded = new Prisma.Decimal(payment.refundedAmount).add(taken)
       await client.payment.update({
         where: { id: paymentId },
         data: {
           refundedAmount: refunded,
-          status: refunded.greaterThanOrEqualTo(payment.amount) ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
+          status: refunded.greaterThanOrEqualTo(payment.amount) ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED,
         },
       })
+      left = left.minus(taken)
     }
   }
 

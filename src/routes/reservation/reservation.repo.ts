@@ -518,27 +518,17 @@ export class ReservationRepo {
       reservation,
       status,
     }: {
-      reservation: Pick<Reservation, 'id' | 'branchId' | 'depositKind' | 'depositAmount'>
+      reservation: Pick<Reservation, 'id' | 'branchId' | 'depositKind'>
       status: reservationStatusType
     },
   ) {
     const treatment = depositExitTreatment({
       status,
       kind: reservation.depositKind,
-      depositAmount: reservation.depositAmount,
     })
     if (treatment === 'NONE') return
 
-    const orders = await tx.order.findMany({
-      where: { reservationId: reservation.id, deletedAt: null },
-      select: { id: true },
-    })
-    const input = {
-      reservationId: reservation.id,
-      orderIds: orders.map((order) => order.id),
-      branchId: reservation.branchId,
-    }
-
+    const input = { reservationId: reservation.id, branchId: reservation.branchId }
     if (treatment === 'FORFEIT') {
       await this.ledgerPosting.forfeitReservationDeposit(input, tx)
       return
