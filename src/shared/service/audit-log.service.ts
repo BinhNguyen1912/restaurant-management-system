@@ -81,6 +81,14 @@ export const AUDIT_ACTIONS = [
   'SUPPLIER_UPDATED',
   'SUPPLIER_DEACTIVATED',
   'SUPPLIER_DELETED',
+  // đơn mua hàng (ticket #08): đặt hàng với nhà cung cấp là cam kết tiền, nhận hàng là tiền đã thành
+  // hàng trong kho — cả hai phải truy được ai làm, đợt nào, bao nhiêu
+  'PURCHASE_ORDER_CREATED',
+  'PURCHASE_ORDER_UPDATED',
+  'PURCHASE_ORDER_CONFIRMED',
+  'PURCHASE_ORDER_RECEIVED',
+  'PURCHASE_ORDER_CANCELLED',
+  'PURCHASE_ORDER_CLOSED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
@@ -99,6 +107,7 @@ export const AUDIT_ENTITY_TYPES = [
   'RESERVATION',
   'ORDER_SPLIT',
   'SUPPLIER',
+  'PURCHASE_ORDER',
 ] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]

@@ -328,6 +328,7 @@ model User {
   createdStockWaste           StockWaste[]          @relation("StockWasteCreatedBy")
   createdSuppliers            Supplier[]            @relation("SupplierCreatedBy")
   updatedSuppliers            Supplier[]            @relation("SupplierUpdatedBy")
+  purchaseOrdersCreated       PurchaseOrder[]       @relation("PurchaseOrderCreatedBy")
 
   @@index([phoneNumber])
   @@index([deletedAt])
@@ -1189,6 +1190,7 @@ model Ingredient {
   skuRecipeIngredient SKURecipeIngredient[]
   stocktakeLines      StocktakeLine[]
   stockWaste          StockWaste[]
+  purchaseOrderLines  PurchaseOrderLine[]
 }
 
 model Voucher {
@@ -1241,27 +1243,98 @@ model VoucherSnapshot {
 /// Xoá: chỉ xoá được khi CHƯA có phiếu nhập nào (cùng kiểu `LedgerAccount`). Đã có phiếu nhập thì
 /// tắt `isActive` — lịch sử mua phải còn đọc được.
 model Supplier {
-  id             Int            @id @default(autoincrement())
+  id             Int             @id @default(autoincrement())
   /// mã do người dùng khai (VD `NCC-HAINAM`) — báo cáo và phiếu nhập tham chiếu bằng mã
-  code           String         @unique @db.VarChar(50)
-  name           String         @db.VarChar(255)
-  phone          String?        @db.VarChar(30)
+  code           String          @unique @db.VarChar(50)
+  name           String          @db.VarChar(255)
+  phone          String?         @db.VarChar(30)
   /// mã số thuế — để đối chiếu hoá đơn đầu vào, không bắt buộc (nhiều NCC nhỏ không có)
-  taxCode        String?        @db.VarChar(30)
-  note           String?        @db.VarChar(500)
+  taxCode        String?         @db.VarChar(30)
+  note           String?         @db.VarChar(500)
   /// công nợ đầu kỳ: DƯƠNG = quán còn nợ nhà cung cấp (đợt 3 dùng làm số dư mở sổ AP)
-  openingBalance Decimal        @default(0) @db.Decimal(14, 2)
-  isActive       Boolean        @default(true)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  openingBalance Decimal         @default(0) @db.Decimal(14, 2)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
   createdById    Int?
   updatedById    Int?
-  createdBy      User?          @relation("SupplierCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  updatedBy      User?          @relation("SupplierUpdatedBy", fields: [updatedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdBy      User?           @relation("SupplierCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  updatedBy      User?           @relation("SupplierUpdatedBy", fields: [updatedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
   stockReceipts  StockReceipt[]
+  purchaseOrders PurchaseOrder[]
 
   @@index([name])
   @@index([isActive])
+}
+
+/// Trạng thái đơn mua (ticket #08, F2 đợt 2). Chỉ đi một chiều, không quay lại trạng thái trước:
+/// DRAFT → ORDERED → (PARTIALLY_RECEIVED →) RECEIVED, hoặc ORDERED → CANCELLED,
+/// hoặc PARTIALLY_RECEIVED → CLOSED (nhà cung cấp giao thiếu rồi thôi).
+enum PurchaseOrderStatus {
+  /// soạn xong nhưng CHƯA gửi nhà cung cấp — còn sửa/xoá dòng được
+  DRAFT
+  /// đã đặt, chờ hàng về
+  ORDERED
+  /// đã nhận một phần, còn chờ phần sau
+  PARTIALLY_RECEIVED
+  /// mọi dòng đã nhận đủ
+  RECEIVED
+  /// nhận một phần rồi đóng phần còn lại — bắt buộc có lý do, phiếu nhập đã sinh vẫn giữ nguyên
+  CLOSED
+  /// huỷ khi CHƯA nhận được gì
+  CANCELLED
+}
+
+/// Đơn mua hàng: quán đặt trước với nhà cung cấp, hàng về từng đợt.
+///
+/// Quyết định (ticket #08): số đã nhận cộng dồn ở DÒNG (`receivedQty`), không suy từ phiếu nhập lúc
+/// đọc — nhận thừa phải chặn được TRƯỚC khi ghi, mà muốn chặn thì phải khoá dòng đơn rồi so với số
+/// còn lại trong cùng transaction. Phiếu nhập vẫn là bản ghi gốc của tồn kho; `receivedQty` là con số
+/// của đơn. Hai thứ này khớp nhau vì mỗi lần nhận đều ghi cả hai trong MỘT transaction.
+model PurchaseOrder {
+  id           Int                 @id @default(autoincrement())
+  /// mã đơn (VD `DH-000123`) — sinh từ id, không phụ thuộc múi giờ
+  code         String              @unique @db.VarChar(50)
+  supplierId   Int
+  supplier     Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  status       PurchaseOrderStatus @default(DRAFT)
+  /// ngày dự kiến hàng về (để biết đơn nào trễ)
+  expectedAt   DateTime?
+  note         String?             @db.VarChar(500)
+  /// Σ(orderedQty × unitCost) — giá trị ĐẶT, không phải giá trị đã nhận (đợt 3 mới đối chiếu hoá đơn)
+  totalAmount  Decimal             @default(0) @db.Decimal(14, 2)
+  /// lý do huỷ / lý do đóng phần còn lại — bắt buộc khi đơn đã có hàng về
+  closedReason String?             @db.VarChar(500)
+  lines        PurchaseOrderLine[]
+  createdById  Int?
+  createdBy    User?               @relation("PurchaseOrderCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@index([supplierId, status])
+  /// đơn đang chờ, sắp tới hạn — màn hình mặc định sắp theo ngày dự kiến
+  @@index([status, expectedAt])
+}
+
+/// Một dòng đơn mua: đặt bao nhiêu, giá bao nhiêu, đã nhận bao nhiêu.
+model PurchaseOrderLine {
+  id              Int            @id @default(autoincrement())
+  purchaseOrderId Int
+  purchaseOrder   PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  ingredientId    Int
+  ingredient      Ingredient     @relation(fields: [ingredientId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// số lượng ĐẶT, theo đơn vị của nguyên liệu
+  orderedQty      Float
+  /// số lượng đã nhận, cộng dồn qua từng đợt; `Receive` chặn khi vượt `orderedQty`
+  receivedQty     Float          @default(0)
+  /// giá đặt cho 1 đơn vị; lần nhận có thể ghi giá thực tế khác (giá đặt chỉ là dự kiến)
+  unitCost        Decimal        @default(0) @db.Decimal(14, 2)
+  note            String?        @db.VarChar(255)
+  /// các phiếu nhập kho sinh ra từ dòng này (nhận một phần = nhiều phiếu)
+  receipts        StockReceipt[]
+
+  @@index([purchaseOrderId])
+  @@index([ingredientId])
 }
 
 /// *
@@ -1273,32 +1346,37 @@ model Supplier {
 /// Tồn kho KHÔNG ghi đè mà CỘNG dồn (`stock = stock + quantity`), nên không thể "nhập 5 mà mất 10".
 /// `unitCost` của nguyên liệu được tính lại theo bình quân gia quyền để COGS sát thực tế.
 model StockReceipt {
-  id           Int        @id @default(autoincrement())
-  ingredientId Int
-  ingredient   Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  id                  Int                @id @default(autoincrement())
+  ingredientId        Int
+  ingredient          Ingredient         @relation(fields: [ingredientId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   /// số lượng nhập, theo đơn vị của nguyên liệu (Ingredient.unitId)
-  quantity     Float
+  quantity            Float
   /// giá nhập cho 1 đơn vị trong lần này
-  unitCost     Decimal    @default(0) @db.Decimal(14, 2)
+  unitCost            Decimal            @default(0) @db.Decimal(14, 2)
   /// nhà cung cấp dạng CHUỖI TỰ DO — cột cũ, giữ cho bản ghi đã có và cho backfill.
   /// Ghi mới thì vẫn ghi tên vào đây (dual-write) để đường đọc cũ/report cũ không trống,
   /// nhưng đường đọc ưu tiên `supplierId`.
-  supplier     String?    @db.VarChar(255)
-  supplierId   Int?
-  supplierRef  Supplier?  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  note         String?    @db.VarChar(500)
+  supplier            String?            @db.VarChar(255)
+  supplierId          Int?
+  supplierRef         Supplier?          @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// dòng đơn mua sinh ra phiếu này (null = nhập lẻ từ màn hình nguyên liệu, đường cũ vẫn chạy)
+  purchaseOrderLineId Int?
+  purchaseOrderLine   PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  note                String?            @db.VarChar(500)
   /// ảnh bằng chứng (phiếu giao hàng, hàng thực tế) — URL từ /media
-  images       String[]
+  images              String[]
   /// giá trị tồn SAU khi nhập, để đọc lại biết ngay đã cộng đúng
-  stockAfter   Float
-  receivedAt   DateTime   @default(now())
-  createdById  Int?
-  createdBy    User?      @relation("StockReceiptCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  createdAt    DateTime   @default(now())
+  stockAfter          Float
+  receivedAt          DateTime           @default(now())
+  createdById         Int?
+  createdBy           User?              @relation("StockReceiptCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdAt           DateTime           @default(now())
 
   @@index([ingredientId, receivedAt])
   /// tra lịch sử mua theo nhà cung cấp (đợt 2 đơn mua, đợt 3 công nợ) — không quét cả bảng phiếu
   @@index([supplierId, receivedAt])
+  /// lịch sử nhận của một dòng đơn mua
+  @@index([purchaseOrderLineId, receivedAt])
 }
 
 model SKURecipeIngredient {
@@ -1777,6 +1855,16 @@ enum AuditAction {
   SUPPLIER_UPDATED
   SUPPLIER_DEACTIVATED
   SUPPLIER_DELETED
+  /// đơn mua hàng (ticket #08) — đặt hàng, sửa dòng, xác nhận đã gửi nhà cung cấp
+  PURCHASE_ORDER_CREATED
+  PURCHASE_ORDER_UPDATED
+  PURCHASE_ORDER_CONFIRMED
+  /// một đợt nhận hàng: ghi số nhận từng dòng và tồn kho sau khi cộng
+  PURCHASE_ORDER_RECEIVED
+  /// huỷ đơn chưa nhận được gì
+  PURCHASE_ORDER_CANCELLED
+  /// đóng phần còn lại của đơn đã nhận một phần (nhà cung cấp giao thiếu rồi thôi)
+  PURCHASE_ORDER_CLOSED
 }
 
 enum AuditEntityType {
@@ -1793,6 +1881,7 @@ enum AuditEntityType {
   LEDGER_ACCOUNT
   RESERVATION
   SUPPLIER
+  PURCHASE_ORDER
 }
 
 model AuditLog {
