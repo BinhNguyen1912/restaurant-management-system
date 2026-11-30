@@ -310,8 +310,11 @@ export class LedgerPostingService {
   /**
    * Đơn và payment thuộc một lượt đặt bàn — phạm vi để đọc số dư cọc.
    *
-   * Dùng `paymentId` của đơn chứ không chỉ `orderId` của dòng sổ: bút toán cũ có thể chưa gắn
-   * `orderId` (xem `shared-orders.repo.ts`), lúc đó chỉ còn đường qua payment.
+   * Dùng cả `paymentId` chứ không chỉ `orderId` của dòng sổ: bút toán của đường thu tiền mặt có thể
+   * chưa gắn `orderId` (xem `shared-orders.repo.ts`), lúc đó chỉ còn đường qua payment. Bút toán nhận
+   * cọc VNPay thì ngược lại — payment cọc không mang `orderId`, và đơn đã bị trỏ sang payment thu hoá
+   * đơn, nên chỉ dòng sổ gắn `orderId` mới tìm được nó. Phạm vi rỗng vì thế có nghĩa là "không nhìn
+   * thấy sổ", không phải "chưa có cọc" (xem `deductibleReservationDeposit`).
    */
   private async depositScope(
     reservationId: number,
