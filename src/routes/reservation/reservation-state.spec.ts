@@ -6,6 +6,7 @@ import {
   reservationActionsFor,
 } from './reservation-state'
 import { reservationSlotHoldingStatuses } from './reservation-slot'
+import { reservationStatusType } from '@/shared/constants/reservation.constant'
 
 /**
  * Ma trận vòng đời đặt bàn (ticket #01).
@@ -80,15 +81,25 @@ describe('bàn được nhả khi lượt đi tới trạng thái kết thúc n�
   })
 
   it('không nhả khi khách còn giữ khung giờ', () => {
-    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN']) {
+    const holding: reservationStatusType[] = ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN']
+    for (const status of holding) {
       expect(releasesReservedTable(status)).toBe(false)
     }
   })
 
   it('luật nhả bàn đúng bằng phần bù của luật giữ khung giờ', () => {
     // Hai luật này từng viết riêng và đã lệch nhau (COMPLETED trả giờ mà không trả cờ bàn).
-    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'CANCELLED', 'NO_SHOW', 'COMPLETED']) {
-      expect(releasesReservedTable(status)).toBe(!reservationSlotHoldingStatuses.includes(status as never))
+    const allStatuses: reservationStatusType[] = [
+      'PENDING',
+      'DEPOSITED',
+      'CONFIRMED',
+      'CHECKED_IN',
+      'CANCELLED',
+      'NO_SHOW',
+      'COMPLETED',
+    ]
+    for (const status of allStatuses) {
+      expect(releasesReservedTable(status)).toBe(!reservationSlotHoldingStatuses.includes(status))
     }
   })
 })

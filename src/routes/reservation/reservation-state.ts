@@ -1,3 +1,5 @@
+import { Prisma, ReservationStatus } from '@prisma/client'
+import { TableStatus } from '@/shared/constants/table.constant'
 import { reservationStatus, reservationStatusType } from '@/shared/constants/reservation.constant'
 import { reservationSlotHoldingStatuses } from './reservation-slot'
 
@@ -82,9 +84,47 @@ export function reservationActionsFor(status: string): reservationActionType[] {
  * thì cái cờ bàn cũng không còn lý do bật. Trước đây luật này viết riêng và đã lệch ngay: lượt
  * `COMPLETED` trả khung giờ lại cho quán nhưng cờ bàn vẫn bật, nên bàn vừa ăn xong không ai đặt được
  * nữa. Viết lại thành phần bù để hai luật không thể lệch nhau lần nữa.
+ *
+ * Nhận đúng kiểu trạng thái chứ không nhận `string`: một trạng thái lạ mà lọt vào đây thì hàm
+ * "nhả bàn" trả `true` (fail-open) và cái bàn của người khác bị trả về trống.
  */
-export function releasesReservedTable(status: string): boolean {
-  return !reservationSlotHoldingStatuses.includes(status as reservationStatusType)
+export function releasesReservedTable(status: reservationStatusType): boolean {
+  return !reservationSlotHoldingStatuses.includes(status)
+}
+
+/**
+ * Trả bàn về trống sau khi MỘT lượt không còn giữ bàn — chỉ khi không còn lượt nào khác giữ nó.
+ *
+ * Từ ticket #02 một bàn có nhiều lượt ở nhiều khung giờ, nên không được trả bàn vô điều kiện: huỷ
+ * lượt 19:00 không có nghĩa là cái bàn trống trên bản đồ, vì 21:00 vẫn còn khách. Luật này nằm ở
+ * đây và cả hai đường huỷ (lễ tân bấm huỷ, cọc VNPay hỏng) đều gọi nó — trước đó đường thanh toán
+ * giữ bản sao riêng của luật và đã lệch ngay lần đầu.
+ *
+ * Khoá dòng bàn trước khi đọc: đường huỷ không đi qua `createNewReservation` nên không giữ khoá
+ * nào. Nếu chỉ đọc rồi ghi thì một lượt vừa được tạo cho khung giờ khác sẽ lọt vào giữa hai bước,
+ * và cái bàn bị trả về trống trong khi vẫn còn khách giữ.
+ */
+export async function releaseTableIfNoOtherHolder(
+  tx: Prisma.TransactionClient,
+  { tableNodeId, releasingReservationId }: { tableNodeId: number; releasingReservationId: number },
+): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "TableNode" WHERE "id" = ${tableNodeId} AND "deletedAt" IS NULL FOR UPDATE`
+
+  const otherHolder = await tx.reservation.findFirst({
+    where: {
+      tableNodeId,
+      deletedAt: null,
+      id: { not: releasingReservationId },
+      status: { in: reservationSlotHoldingStatuses as ReservationStatus[] },
+    },
+    select: { id: true },
+  })
+  if (otherHolder) return
+
+  await tx.tableNode.updateMany({
+    where: { id: tableNodeId, deletedAt: null, status: TableStatus.RESERVED },
+    data: { status: TableStatus.AVAILABLE },
+  })
 }
 
 /**

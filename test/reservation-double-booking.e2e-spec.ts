@@ -215,6 +215,21 @@ describe('Chống trùng giờ đặt bàn (e2e)', () => {
     expect(JSON.stringify(rightNow.body)).toContain('lớn hơn thời điểm hiện tại')
   })
 
+  it('huỷ một lượt KHÔNG trả bàn về trống khi lượt khác còn giữ, huỷ nốt thì mới trống', async () => {
+    const table = await makeTable()
+    const first = await book(table.id, evening(19), 'Khách 19:00')
+    const second = await book(table.id, evening(21), 'Khách 21:00')
+
+    await act(first.reservation.id, 'cancel').expect(201)
+    const afterFirstCancel = await prisma.tableNode.findUniqueOrThrow({ where: { id: table.id } })
+    // 21:00 vẫn còn khách: trả bàn về trống lúc này là mời khách vãng lai vào bàn đã có người giữ
+    expect(afterFirstCancel.status).toBe('RESERVED')
+
+    await act(second.reservation.id, 'cancel').expect(201)
+    const afterSecondCancel = await prisma.tableNode.findUniqueOrThrow({ where: { id: table.id } })
+    expect(afterSecondCancel.status).toBe('AVAILABLE')
+  })
+
   it('nhánh đặt món trước (có cọc) cũng đi qua cùng luật khung giờ, và cờ bàn của lượt khác không chặn oan', async () => {
     // Món mà kho còn đủ nguyên liệu: luồng đặt món trước có trừ kho thật, nên chọn bừa một SKU là
     // test đỏ vì "hết hàng" của DB dev chứ không phải vì khung giờ.

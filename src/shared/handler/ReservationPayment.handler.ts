@@ -7,7 +7,11 @@ import { OrderStatus } from '../constants/order.constant'
 import { ReservationType } from '../models/shared-reservation.model'
 import { EmailService } from '../service/email.service'
 import { TableStatus } from '../constants/table.constant'
-import { reservationDepositableStatuses, reservationPaymentFailableStatuses } from '@/routes/reservation/reservation-state'
+import {
+  releaseTableIfNoOtherHolder,
+  reservationDepositableStatuses,
+  reservationPaymentFailableStatuses,
+} from '@/routes/reservation/reservation-state'
 
 @Injectable()
 export class ReservationPaymentHandler implements PostPaymentHandler {
@@ -112,14 +116,18 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
         return
       }
 
-      // Huỷ lượt thì bàn giữ cho nó phải về trống — cùng luật `releasesReservedTable` mà đường huỷ
-      // của lễ tân dùng.
-      if (tableNodeId) {
-        await tx.tableNode.updateMany({
-          where: { id: tableNodeId, status: TableStatus.RESERVED },
-          data: { status: TableStatus.AVAILABLE },
-        })
-      }
+      // Huỷ lượt thì bàn giữ cho nó có thể phải về trống — nhưng chỉ khi không còn lượt nào khác giữ
+      // bàn: từ ticket #02 một bàn có nhiều khung giờ, và đây là chỗ thứ hai cùng một luật, nên nó
+      // phải gọi đúng hàm mà đường huỷ của lễ tân dùng. Bàn lấy từ chính lượt đặt bàn vừa huỷ, không
+      // lấy từ `orders[0]` (đơn có thể không mang `tableNodeId`).
+      const cancelledReservation = await tx.reservation.findUniqueOrThrow({
+        where: { id: reservationId },
+        select: { tableNodeId: true },
+      })
+      await releaseTableIfNoOtherHolder(tx, {
+        tableNodeId: cancelledReservation.tableNodeId,
+        releasingReservationId: reservationId,
+      })
       this.logger.warn(
         `Reservation #${reservationId} cancelled: VNPAY deposit payment failed (txn ${vnpTxnRef}).`,
       )

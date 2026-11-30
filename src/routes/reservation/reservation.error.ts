@@ -18,6 +18,7 @@ export const TableNodeNotFoundException = new NotFoundException({
  * bàn và khung giờ đã kín để lễ tân báo được "bàn A2 kín 19:00–21:00", không chỉ "hết bàn".
  */
 export const reservationSlotTakenException = (payload: {
+  tableNodeId: number
   tableName: string
   conflictFrom: string
   conflictTo: string

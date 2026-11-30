@@ -20,7 +20,12 @@ import { TypeToOrderStatus } from '@/shared/constants/order.constant'
 import { TableStatus } from '@/shared/constants/table.constant'
 import { Prisma, Reservation, ReservationStatus } from '@prisma/client'
 import { AuditLogService } from '@/shared/service/audit-log.service'
-import { releasesReservedTable, reservationAction, reservationActionType } from './reservation-state'
+import {
+  releaseTableIfNoOtherHolder,
+  releasesReservedTable,
+  reservationAction,
+  reservationActionType,
+} from './reservation-state'
 import { reservationOverlapRange, reservationSlotHoldingStatuses, reservationSlotWindow } from './reservation-slot'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException, reservationSlotTakenException } from './reservation.error'
@@ -150,8 +155,10 @@ export class ReservationRepo {
    * đặt bàn nói về một khung giờ cụ thể — bàn đang có khách trưa vẫn phải đặt được cho tối nay, và
    * bàn có lượt tuần sau vẫn phải nhận được lượt khác ở khung giờ khác.
    *
-   * Bán đúng khung giờ đang diễn ra thì không phải chỗ này lo: `ReservationSchema` chỉ nhận
-   * `reservationTime` ở tương lai, nên "bàn khách đang ngồi" không thể trở thành một lượt đặt bàn.
+   * Bán đúng khung giờ đang diễn ra thì API không tạo được (`ReservationSchema` chỉ nhận giờ tương
+   * lai), nhưng đặt bàn cho **vài phút nữa** trong lúc bàn đang có khách thì vẫn được — và đó là
+   * chủ ý: cờ `OCCUPIED` không nói khi nào khách đứng lên, nên chặn là đoán thay lễ tân. Trước #02
+   * chỗ này chặn mọi lượt trên bàn đang có khách; bỏ chặn đó thuộc vé này, không phải bỏ sót.
    */
   async ValidateTable(tableNodeId: number) {
     const table = await this.sharedTableNodeRepo.GetTableNodeById(tableNodeId)
@@ -219,40 +226,14 @@ export class ReservationRepo {
 
     const held = reservationSlotWindow(conflict.reservationTime)
     throw reservationSlotTakenException({
+      tableNodeId: table.id,
       tableName: table.name,
       conflictFrom: held.start.toISOString(),
       conflictTo: held.end.toISOString(),
     })
   }
 
-  /**
-   * Trả bàn về trống sau khi MỘT lượt không còn giữ bàn — chỉ khi không còn lượt nào khác giữ nó.
-   *
-   * Từ ticket #02 một bàn có thể có nhiều lượt ở nhiều khung giờ, nên không được trả bàn vô điều
-   * kiện: huỷ lượt 19:00 không có nghĩa là cái bàn trống trên bản đồ, vì 21:00 vẫn còn khách.
-   */
-  private async releaseTableIfNoOtherHolder(
-    tx: Prisma.TransactionClient,
-    { tableNodeId, releasingReservationId }: { tableNodeId: number; releasingReservationId: number },
-  ) {
-    const otherHolder = await tx.reservation.findFirst({
-      where: {
-        tableNodeId,
-        deletedAt: null,
-        id: { not: releasingReservationId },
-        status: { in: reservationSlotHoldingStatuses as ReservationStatus[] },
-      },
-      select: { id: true },
-    })
-    if (otherHolder) return
-
-    await tx.tableNode.updateMany({
-      where: { id: tableNodeId, status: TableStatus.RESERVED },
-      data: { status: TableStatus.AVAILABLE },
-    })
-  }
-
-  async createNewReservation({
+    async createNewReservation({
     body,
     userId,
     req,
@@ -472,7 +453,8 @@ export class ReservationRepo {
       updatedById: actor.userId,
     }
     // `check_in_time` là mốc khách thực sự ngồi vào bàn: ghi lần đầu, không ghi đè lần sau
-    const checkInTime = action === reservationAction.CHECK_IN && !reservation.check_in_time ? new Date() : null
+    const checkInTime =
+      action === reservationAction.CHECK_IN && !reservation.check_in_time ? new Date() : null
     if (checkInTime) data.check_in_time = checkInTime
 
     return this.prismaService.$transaction(async (tx) => {
@@ -486,7 +468,7 @@ export class ReservationRepo {
       // Chỉ nhả khi bàn ĐANG là RESERVED: bàn đã có khách ngồi (OCCUPIED) thì việc đóng bàn là của
       // luồng bàn (table-node), không phải của lượt đặt bàn.
       if (releasesReservedTable(next)) {
-        await this.releaseTableIfNoOtherHolder(tx, {
+        await releaseTableIfNoOtherHolder(tx, {
           tableNodeId: reservation.tableNodeId,
           releasingReservationId: reservation.id,
         })

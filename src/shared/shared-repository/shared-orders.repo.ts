@@ -922,14 +922,20 @@ export class SharedOrdersRepo {
        */
       const booking = await tx.reservation.findUnique({
         where: { id: reservationId },
-        select: { customerId: true },
+        select: { customerId: true, tableNodeId: true },
       })
+
+      /**
+       * Bỏ qua cổng `RESERVED` chỉ đúng cho đơn của CHÍNH lượt đặt bàn đang giữ cái bàn đó. Lượt
+       * không tồn tại, hoặc đơn trỏ sang bàn khác, thì vẫn đi qua cổng thường — nếu không, ai gọi
+       * được hàm này với một `reservationId` bất kỳ là mở được cổng cho mọi bàn.
+       */
+      const ownsSlot = booking?.tableNodeId === tableNodeId
 
       const table = await this.validateTableBeforeCreateOrder({
         tableNodeId,
         tx,
-        // đơn này là đơn đặt trước của chính lượt đặt bàn đang được tạo — xem `slotOwner`
-        slotOwner: 'reservation',
+        ...(ownsSlot ? { slotOwner: 'reservation' as const } : {}),
       })
 
       const skuPromises = await this.validateSku({
