@@ -562,32 +562,42 @@ model SKUStockCache {
 }
 
 model ProductSKUSnapshot {
-  id                  Int       @id @default(autoincrement())
-  productName         String    @db.VarChar(500)
-  skuValue            String    @db.VarChar(500)
+  id                  Int               @id @default(autoincrement())
+  productName         String            @db.VarChar(500)
+  skuValue            String            @db.VarChar(500)
   skuId               Int
   orderId             Int?
-  createdAt           DateTime  @default(now())
+  createdAt           DateTime          @default(now())
   image               String
   productId           Int?
   /// [ProducTranslations]
   productTranslations Json
   quantity            Int
-  skuPrice            Decimal   @db.Decimal(14, 2)
+  skuPrice            Decimal           @db.Decimal(14, 2)
   /// VAT (%) SNAPSHOT tại lúc gọi món — NULL = đơn cũ (trước VAT theo món), đọc `Order.taxRate`.
   /// Đổi mức thuế của món sau này không được làm sai hoá đơn đã in.
-  taxRate             Decimal?  @db.Decimal(5, 2)
+  taxRate             Decimal?          @db.Decimal(5, 2)
   /// Huỷ món tại chỗ: dòng ở lại trong đơn (còn đối soát "đã gọi rồi huỷ") nhưng không tính tiền.
   /// Không xoá dòng: xoá thì mất dấu vết vì sao hoá đơn nhỏ hơn số món khách gọi.
   voidedAt            DateTime?
   voidedById          Int?
-  voidReason          String?   @db.VarChar(255)
-  order               Order?    @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  product             Product?  @relation(fields: [productId], references: [id], onUpdate: NoAction)
-  sku                 SKU       @relation(fields: [skuId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  voidedBy            User?     @relation("OrderItemVoidedBy", fields: [voidedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  voidReason          String?           @db.VarChar(255)
+  /// Trạng thái bếp của dòng món (ticket #11, F5). Huỷ món KHÔNG nằm trong enum này: huỷ đã có
+  /// `voidedAt/voidReason` từ trước, thêm `VOID` nữa là hai nguồn sự thật cho cùng một chuyện —
+  /// màn hình bếp lọc `voidedAt = null` và nhận sự kiện để bỏ dòng đi.
+  kitchenStatus       KitchenItemStatus @default(PENDING)
+  /// NULL = món mới gọi, chưa gửi bếp (bếp không được thấy). Có giờ = đã in phiếu bếp lúc đó.
+  /// Hai trường chứ không một: nếu gộp "chưa gửi" vào enum thì `PENDING` vừa nghĩa "chờ làm" vừa
+  /// nghĩa "chưa ai gửi", và màn hình bếp không phân biệt được.
+  sentToKitchenAt     DateTime?
+  order               Order?            @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  product             Product?          @relation(fields: [productId], references: [id], onUpdate: NoAction)
+  sku                 SKU               @relation(fields: [skuId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  voidedBy            User?             @relation("OrderItemVoidedBy", fields: [voidedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([orderId, voidedAt])
+  /// Màn hình bếp: mọi dòng của chi nhánh đã gửi bếp và chưa bị huỷ, xếp theo lúc gửi.
+  @@index([sentToKitchenAt, kitchenStatus])
 }
 
 model Order {
@@ -1680,6 +1690,17 @@ enum OrderStatus {
   PAID
 }
 
+/// Trạng thái bếp của MỘT dòng món (ticket #11). Một chiều: PENDING → COOKING → READY.
+/// Huỷ món không phải một giá trị ở đây — xem `ProductSKUSnapshot.voidedAt`.
+enum KitchenItemStatus {
+  /// đã gửi bếp, chưa ai nhận làm
+  PENDING
+  /// bếp đã nhận làm
+  COOKING
+  /// làm xong, chờ phục vụ bưng ra
+  READY
+}
+
 enum VoucherType {
   PERCENT
   FIXED
@@ -1809,6 +1830,10 @@ enum AuditAction {
   ORDER_MERGED
   /// huỷ MỘT MÓN trong đơn đang mở (khác huỷ cả đơn): ghi món, số lượng, số tiền bị trừ
   ORDER_ITEM_VOIDED
+  /// gửi bếp: ai gửi, gửi những món nào (màn hình bếp là hàng đợi thật, món ra chậm phải truy được)
+  KITCHEN_ITEM_SENT
+  /// bếp đổi trạng thái một dòng món: chờ → đang làm → xong
+  KITCHEN_ITEM_STATUS_CHANGED
   /// cấp phiếu tính tiền cho khách (ghi số phiếu, đơn, số tiền tại thời điểm cấp)
   INVOICE_ISSUED
   ORDER_DISCOUNT_CHANGED

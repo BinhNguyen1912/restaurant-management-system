@@ -32,6 +32,9 @@ export const AUDIT_ACTIONS = [
   'ORDER_MERGED',
   // huỷ MỘT MÓN của đơn đang mở (khác huỷ cả đơn): động vào tiền của hoá đơn nên phải có dấu
   'ORDER_ITEM_VOIDED',
+  // gửi bếp / đổi trạng thái bếp: ai báo bếp, bếp ai làm xong — món ra chậm thì phải truy được
+  'KITCHEN_ITEM_SENT',
+  'KITCHEN_ITEM_STATUS_CHANGED',
   'ORDER_DISCOUNT_CHANGED',
   'ORDER_PRICE_CHANGED',
   'PRODUCT_PRICE_CHANGED',

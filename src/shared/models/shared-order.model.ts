@@ -57,6 +57,9 @@ export const OrderResSchema = OrderSchema.extend({
       voidedAt: z.coerce.date().nullable().optional(),
       voidedById: z.number().nullable().optional(),
       voidReason: z.string().nullable().optional(),
+      /** trạng thái bếp của dòng (ticket #11) — màn hình chi tiết đơn phải thấy món đã xong */
+      kitchenStatus: z.enum(['PENDING', 'COOKING', 'READY']).optional(),
+      sentToKitchenAt: z.coerce.date().nullable().optional(),
       product: ProductSchema.extend({
         productSKUSnapshots: z.array(ProductSKUSnapshotSchema),
       }).nullable(),

@@ -11,6 +11,7 @@ import { InvoiceModule } from '@/routes/invoice/invoice.module'
 import { OrderSplitModule } from '@/routes/order-split/order-split.module'
 import { StocktakeModule } from '@/routes/stocktake/stocktake.module'
 import { PurchaseOrderModule } from '@/routes/purchase-order/purchase-order.module'
+import { KitchenModule } from '@/routes/kitchen/kitchen.module'
 import { SupplierModule } from '@/routes/supplier/supplier.module'
 import { LedgerAccountModule } from '@/routes/ledger-account/ledger-account.module'
 import { MiddlewareConsumer, Module, NestModule, OnModuleInit } from '@nestjs/common'
@@ -122,6 +123,7 @@ import { ReservationModule } from './routes/reservation/reservation.module';
     StocktakeModule,
     SupplierModule,
     PurchaseOrderModule,
+    KitchenModule,
   ],
   controllers: [AppController],
   providers: [

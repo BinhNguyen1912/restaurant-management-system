@@ -55,6 +55,12 @@ const StaffPolicy: RolePolicy = {
   'PURCHASE-ORDERS': ['GET', 'POST', 'PUT'],
   // Kiểm kê + hao hụt: thủ kho đếm, ghi số đếm, chốt phiên và ghi hao hụt ngoài phiên
   STOCKTAKES: ['GET', 'POST', 'PATCH'],
+  /**
+   * Màn hình bếp (F5): phục vụ gửi bếp (POST), bếp đọc hàng đợi (GET) và chuyển trạng thái (PATCH).
+   * POST ở đây gồm cả `/kitchen/orders/:id/send` — gửi bếp là thao tác của phục vụ, không phải của
+   * quản lý, nên đừng đẩy nó lên ADMIN.
+   */
+  KITCHEN: ['GET', 'POST', 'PATCH'],
   // Nhật ký sổ cái + đối soát: dữ liệu kế toán, chỉ ADMIN (STAFF xem được ca/két của mình)
   LEDGER: [],
   // Báo cáo doanh thu (đọc projection từ sổ cái): dữ liệu tài chính, chỉ ADMIN

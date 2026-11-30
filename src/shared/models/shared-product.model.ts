@@ -101,6 +101,12 @@ export const ProductSKUSnapshotSchema = z.object({
   voidedAt: z.coerce.date().nullable(),
   voidedById: z.number().nullable(),
   voidReason: z.string().nullable(),
+  /**
+   * Trạng thái bếp của dòng (ticket #11) — chi tiết đơn phải hiện "chờ làm / đang làm / xong".
+   * `sentToKitchenAt` NULL = món mới gọi, chưa gửi bếp.
+   */
+  kitchenStatus: z.enum(['PENDING', 'COOKING', 'READY']).optional(),
+  sentToKitchenAt: z.coerce.date().nullable().optional(),
 })
 
 export type VariantType = z.infer<typeof VariantSchema>

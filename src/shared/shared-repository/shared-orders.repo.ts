@@ -5,7 +5,7 @@ import { CACHE_KEYS } from '@/cache/cache.constant'
 import { CacheService } from '@/cache/services/cache.service'
 import { deduct_stock, revert_stock } from '@/shared/constants/lua.constant'
 import { OrderStatus, PaymentStatus, TypeToOrderStatus, TypeToOrderStatusType } from '@/shared/constants/order.constant'
-import { Inventory_Queue, ManagerRoom, WS_EVENTS } from '@/shared/constants/others.constant'
+import { branchRoom, Inventory_Queue, ManagerRoom, WS_EVENTS } from '@/shared/constants/others.constant'
 import { SkuStatus } from '@/shared/constants/sku.constant'
 import { TableStatus, TableStatusType } from '@/shared/constants/table.constant'
 import {
@@ -1122,6 +1122,8 @@ export class SharedOrdersRepo {
               skuPrice: true,
               quantity: true,
               voidedAt: true,
+              // đã gửi bếp chưa: huỷ món bếp ĐÃ thấy thì màn hình bếp phải bỏ dòng đó ngay
+              sentToKitchenAt: true,
               // mức thuế snapshot của dòng: tính lại tiền phải ra đúng số cũ, kể cả đơn trộn mức
               taxRate: true,
             },
@@ -1213,12 +1215,27 @@ export class SharedOrdersRepo {
       // Nguyên liệu của món bị huỷ quay lại kho; chỉ món đó, không phải cả đơn.
       const stockRestore = await this.computeOrderIngredientUsage(tx, [{ skuId: item.skuId, quantity: item.quantity }])
 
-      return { order: updatedOrder, stockRestore }
+      return {
+        order: updatedOrder,
+        stockRestore,
+        branchId: current.branchId,
+        // Bếp chưa thấy món đó thì không ai phải dọn; đã thấy rồi thì phải phát sự kiện bỏ dòng
+        kitchenSent: Boolean(item.sentToKitchenAt),
+      }
     })
 
-    const { order, stockRestore } = await resultPromise
+    const { order, stockRestore, branchId: voidedBranchId, kitchenSent } = await resultPromise
     if (stockRestore.length > 0) {
       await this.revertDeductedStock(stockRestore)
+    }
+
+    // Huỷ món đã gửi bếp: màn hình bếp bỏ dòng ngay, không đợi tải lại (yêu cầu của ticket #11)
+    if (kitchenSent) {
+      this.appGateway.server?.to(branchRoom(voidedBranchId)).emit(WS_EVENTS.KITCHEN_ITEM_VOIDED, {
+        orderId,
+        branchId: voidedBranchId,
+        itemId,
+      })
     }
 
     const guestId = order.guest?.id

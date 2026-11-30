@@ -28,6 +28,13 @@ export type SortByType = (typeof SortBy)[keyof typeof SortBy]
 //WebSocket Rooms
 export const ManagerRoom = 'MANAGER_ROOM' as const
 
+/**
+ * Room theo chi nhánh — màn hình bếp của từng chi nhánh nghe riêng, không nhận món của chi nhánh
+ * khác. Tên PHẢI giữ đúng tiền tố `branch:` mà `AppGateway.handleJoinRoom` cho phép; đổi ở đây mà
+ * quên chỗ đó thì socket của bếp không join được room nào cả.
+ */
+export const branchRoom = (branchId: number) => `branch:${branchId}`
+
 //QUEUE
 export const Inventory_Queue = 'inventory-queue' as const
 export const REMINDER_QUEUE = 'reminder-queue' as const
@@ -44,6 +51,12 @@ export const WS_EVENTS = {
   GUEST_MESSAGE: 'guest-message',
   GUEST_MESSAGE_TO_ADMIN: 'guest-message-to-admin',
   ADMIN_MESSAGE_TO_GUEST: 'admin-message-to-guest',
+  /** món vừa gửi bếp — payload mang nguyên dòng món để màn hình bếp chèn được ngay */
+  KITCHEN_ITEMS_SENT: 'kitchen-items-sent',
+  /** một dòng món đổi trạng thái bếp */
+  KITCHEN_ITEM_STATUS: 'kitchen-item-status',
+  /** một dòng món bị huỷ — màn hình bếp phải bỏ nó ra ngay, không chờ tải lại */
+  KITCHEN_ITEM_VOIDED: 'kitchen-item-voided',
 } as const
 
 export const dayNames: string[] = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const
