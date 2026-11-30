@@ -42,6 +42,8 @@ const StaffPolicy: RolePolicy = {
   // Phiếu tính tiền: thu ngân cấp phiếu (POST) và in lại (GET). Đơn đã thu tiền mới cấp được —
   // chốt chặn nằm ở InvoiceRepo, không phải ở quyền.
   INVOICES: ['GET', 'POST'],
+  // Tách hoá đơn: thu ngân tách và thu từng phần (tiền vẫn đi qua Payment + sổ như cũ)
+  'ORDER-SPLITS': ['GET', 'POST'],
   // Nhật ký sổ cái + đối soát: dữ liệu kế toán, chỉ ADMIN (STAFF xem được ca/két của mình)
   LEDGER: [],
   // Báo cáo doanh thu (đọc projection từ sổ cái): dữ liệu tài chính, chỉ ADMIN

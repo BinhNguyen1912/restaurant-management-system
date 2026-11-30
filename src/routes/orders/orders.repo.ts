@@ -232,6 +232,17 @@ export class OrdersRepo {
     if (orders.length === 0) {
       throw NoOrdersToPayException
     }
+    /**
+     * Đơn đã tách thì phải thu theo TỪNG PHẦN: thu cả loạt ở đây là thu lại phần khách đã trả, và
+     * phần đã thu không có bút toán đảo nào. Vé #05.
+     */
+    const openSplit = await this.prismaService.orderSplit.findFirst({
+      where: { guestId, status: 'OPEN' },
+      select: { id: true },
+    })
+    if (openSplit) {
+      throw new BadRequestException('Error.OrderHasOpenSplit')
+    }
     // Chi thu tien khi so tien phai thu khop voi so tien da ghi tren Payment (ADR 0001 D7).
     // Don da dat coc thi phai thu = grandTotal - coc da dung, khong phai grandTotal.
     //

@@ -157,6 +157,7 @@ model Branch {
   auditLogs          AuditLog[]
   invoices           Invoice[]
   invoiceSequences   InvoiceSequence[]
+  orderSplits        OrderSplit[]
 }
 
 /// Projection doanh thu theo (ngày, chi nhánh, tiền tệ) — đọc từ SỔ CÁI, không cộng Order.status.
@@ -318,6 +319,7 @@ model User {
   userTranslations            UserTranslation[]     @relation("User")
   createdVouchers             Voucher[]             @relation("VoucherCreateBy")
   updatedVouchers             Voucher[]             @relation("VoucherUpdateBy")
+  createdOrderSplits          OrderSplit[]          @relation("OrderSplitCreateBy")
 
   @@index([phoneNumber])
   @@index([deletedAt])
@@ -670,6 +672,8 @@ model Guest {
   messages              Message[] @relation("FromGuest")
   receivedMessages      Message[] @relation("ToGuest")
   orders                Order[]
+  /// các lần tách hoá đơn của khách này (ticket #05)
+  orderSplits           OrderSplit[]
   sockets               Socket[]
 
   @@index([tableNodeId])
@@ -1024,6 +1028,73 @@ model InvoiceSequence {
   branch     Branch @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@id([branchId, year])
+}
+
+/// Tách hoá đơn (ticket #05, F4): một bàn trả tiền riêng từng người.
+///
+/// Hoá đơn của một bàn là TẬP đơn còn mở của khách đang ngồi, nhưng đơn vị ghi sổ và in phiếu vẫn
+/// là từng `Order`. Vì vậy mỗi phần tách giữ phân bổ tiền **theo từng đơn** (`allocations`), và khi
+/// thu phần đó thì mỗi đơn nhận một `Payment` riêng — không dựng đường thu tiền thứ hai song song
+/// với đường cũ.
+model OrderSplit {
+  id          Int              @id @default(autoincrement())
+  branchId    Int
+  /// Khách đang ngồi — hoá đơn là các đơn còn mở của khách này.
+  guestId     Int?
+  mode        OrderSplitMode
+  /// Số phần đã chốt lúc tách. Không sửa sau khi tạo: sửa phần là đổi số tiền khách đã nhìn thấy.
+  partCount   Int
+  /// Σ tiền các phần = Σ `grandTotal` của các đơn, tới từng đồng.
+  totalAmount Decimal          @db.Decimal(14, 2)
+  status      OrderSplitStatus @default(OPEN)
+  createdById Int?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  completedAt DateTime?
+  branch      Branch           @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  guest       Guest?           @relation(fields: [guestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdBy   User?            @relation("OrderSplitCreateBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parts       OrderSplitPart[]
+
+  @@index([branchId, createdAt])
+  @@index([guestId, status])
+}
+
+/// Một phần khách trả riêng.
+model OrderSplitPart {
+  id          Int                  @id @default(autoincrement())
+  splitId     Int
+  /// 1..n — phần cuối nhận phần dư làm tròn (xem `order-split.ts`)
+  partIndex   Int
+  amount      Decimal              @db.Decimal(14, 2)
+  status      OrderSplitPartStatus @default(PENDING)
+  paidAt      DateTime?
+  /// Phân bổ tiền của phần này theo từng đơn, SNAPSHOT lúc tách (không tính lại):
+  /// `[{orderId, subtotal, discountTotal, serviceChargeAmount, taxTotal, grandTotal, taxLines, lines}]`
+  allocations Json
+  /// Payment đã tạo khi thu phần này, theo từng đơn: `[{orderId, paymentId}]`.
+  /// Chỉ ghi MỘT lần, khoá bằng `status: PENDING` lúc thu — đây là chỗ chặn thu hai lần.
+  paymentRefs Json?
+  split       OrderSplit           @relation(fields: [splitId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([splitId, partIndex])
+  @@index([status])
+}
+
+enum OrderSplitMode {
+  BY_ITEMS
+  BY_GUESTS
+}
+
+enum OrderSplitStatus {
+  OPEN
+  COMPLETED
+  CANCELLED
+}
+
+enum OrderSplitPartStatus {
+  PENDING
+  PAID
 }
 
 model Message {
@@ -1649,9 +1720,13 @@ enum AuditAction {
   /// đổi trạng thái một lượt đặt bàn (lễ tân xác nhận / khách vào bàn / khách không tới /
   /// hoàn tất / huỷ) — trạng thái quyết định chuyện gì xảy ra với tiền cọc, nên phải biết ai đổi
   RESERVATION_STATUS_CHANGED
+  ORDER_SPLIT_CREATED
+  ORDER_SPLIT_PART_PAID
+  ORDER_SPLIT_COMPLETED
 }
 
 enum AuditEntityType {
+  ORDER_SPLIT
   ORDER
   INVOICE
   PRODUCT

@@ -89,6 +89,8 @@ function makeRepo(fixtures: OrderFixture[]) {
       }),
     },
     socket: { findFirst: jest.fn(async () => null) },
+    // đường thu cả loạt phải hỏi "hoá đơn này đã tách chưa" (ticket #05) — fixture không tách
+    orderSplit: { findFirst: jest.fn(async () => null) },
   }
 
   const ledgerPosting = {

@@ -79,8 +79,10 @@ describe('Mở bàn trước khi khách quét QR (e2e)', () => {
     const table = await createTable()
     await api().post(`/table-node/${table.id}/open`).set(auth()).expect(201)
 
-    // danh sách có phân trang -> xin trang lớn để chắc chắn bàn vừa tạo có trong kết quả
-    const list = await api().get('/table-node?limit=100').set(auth()).expect(200)
+    // Danh sách KHÔNG sắp xếp và có phân trang, nên xin 'trang lớn' không bảo đảm bàn vừa tạo nằm
+    // trong trang đầu khi DB đã có hơn 100 bàn (drift của DB dev, không phải lỗi sản phẩm). Lọc theo
+    // khu của chính bàn đó mới chắc chắn đo đúng thứ cần đo: serializer có trả openedAt/openedById.
+    const list = await api().get(`/table-node?limit=100&areaId=${table.areaId}`).set(auth()).expect(200)
     const row = (list.body.data as any[]).find((item) => item.id === table.id)
     expect(row).toBeTruthy()
     // serializer chỉ trả trường có trong schema -> thiếu khai báo là mất âm thầm

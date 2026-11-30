@@ -70,6 +70,11 @@ export const AUDIT_ACTIONS = [
   // đổi trạng thái lượt đặt bàn (lễ tân xác nhận / khách vào bàn / khách không tới / hoàn tất /
   // huỷ) — trạng thái quyết định chuyện gì xảy ra với tiền cọc, nên phải biết ai đổi, từ đâu sang đâu
   'RESERVATION_STATUS_CHANGED',
+  // tách hoá đơn (ticket #05): tạo kế hoạch chia và thu từng phần — mỗi phần là một lần tiền vào,
+  // nên phải biết ai tách, chia mấy phần, ai thu phần nào
+  'ORDER_SPLIT_CREATED',
+  'ORDER_SPLIT_PART_PAID',
+  'ORDER_SPLIT_COMPLETED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
@@ -86,6 +91,7 @@ export const AUDIT_ENTITY_TYPES = [
   'INGREDIENT',
   'LEDGER_ACCOUNT',
   'RESERVATION',
+  'ORDER_SPLIT',
 ] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]
