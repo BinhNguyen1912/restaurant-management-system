@@ -75,6 +75,12 @@ export const AUDIT_ACTIONS = [
   'ORDER_SPLIT_CREATED',
   'ORDER_SPLIT_PART_PAID',
   'ORDER_SPLIT_COMPLETED',
+  // danh mục nhà cung cấp (ticket #07): phiếu nhập và (đợt 3) công nợ phải trả dựa vào danh mục này,
+  // nên tạo/đổi tên/xoá một nhà cung cấp phải để lại dấu như đổi danh mục tài khoản kế toán
+  'SUPPLIER_CREATED',
+  'SUPPLIER_UPDATED',
+  'SUPPLIER_DEACTIVATED',
+  'SUPPLIER_DELETED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
@@ -92,6 +98,7 @@ export const AUDIT_ENTITY_TYPES = [
   'LEDGER_ACCOUNT',
   'RESERVATION',
   'ORDER_SPLIT',
+  'SUPPLIER',
 ] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]

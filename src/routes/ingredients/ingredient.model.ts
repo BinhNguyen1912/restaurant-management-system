@@ -109,6 +109,9 @@ export const CreateStockReceiptSchema = z
   .object({
     quantity: z.coerce.number().positive('Số lượng nhập phải lớn hơn 0').max(1_000_000),
     unitCost: z.coerce.number().min(0, 'Giá nhập không âm').max(1_000_000_000).optional(),
+    /** chọn nhà cung cấp trong danh mục — có thì thắng, và tên của nó được ghi luôn vào cột chuỗi cũ */
+    supplierId: z.coerce.number().int().positive().optional(),
+    /** chuỗi tự do: giữ cho đường nhập nhanh khi chưa kịp khai nhà cung cấp */
     supplier: z.string().trim().max(255).optional(),
     note: z.string().trim().max(500).optional(),
     /** ảnh bằng chứng (URL từ /media) — nhiều ảnh để chụp cả phiếu giao hàng và hàng thực tế */
@@ -122,6 +125,10 @@ export const StockReceiptSchema = z.object({
   quantity: z.number(),
   unitCost: moneyOutputSchema,
   supplier: z.string().nullable(),
+  /** nhà cung cấp trong danh mục (null với phiếu cũ chỉ có chuỗi) */
+  supplierId: z.number().nullable().optional(),
+  /** mã nhà cung cấp để FE hiện/đối chiếu khi đã gắn danh mục */
+  supplierCode: z.string().nullable().optional(),
   note: z.string().nullable(),
   images: z.array(z.string()),
   /** tồn kho NGAY SAU lần nhập này — đọc lại là biết đã cộng đúng */

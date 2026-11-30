@@ -10,6 +10,7 @@
     "deploy:prepare:prod": "prisma migrate deploy && node dist/scripts/ScriptOfSystem/ledger-accounts.seed.js && node dist/scripts/ScriptOfSystem/index.js",
     "init-seed-data": "npx ts-node src/scripts/ScriptOfSystem/index.ts",
     "create-permissions": "npx ts-node src/scripts/ScriptOfSystem/create-permissions.ts",
+    "suppliers:backfill": "npx ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/backfill-suppliers.ts",
     "unit-seed": "npx ts-node src/scripts/ScriptOfSystem/unit.seed.ts",
     "build": "nest build",
     "email:dev": "email dev",

@@ -9,6 +9,7 @@ import {
 } from '@/routes/ingredients/ingredient.model'
 import { AuditLogService } from '@/shared/service/audit-log.service'
 import { IngredientRepo } from '@/routes/ingredients/ingredient.repo'
+import { SupplierRepo } from '@/routes/supplier/supplier.repo'
 import {
   IngredientAlreadyExitsException,
   IngredientNotFoundException,
@@ -25,6 +26,7 @@ import { IngredientCacheType } from '@/cache/types/ingredient.type'
 export class IngredientService {
   constructor(
     private readonly ingredientRepo: IngredientRepo,
+    private readonly supplierRepo: SupplierRepo,
     private readonly cacheService: CacheService,
     private readonly redisService: RedisService,
     private readonly auditLog: AuditLogService,
@@ -69,11 +71,32 @@ export class IngredientService {
     createdById: number
     actor?: { roleName?: string | null }
   }) {
+    /**
+     * Có `supplierId` thì DANH MỤC là nguồn đúng: tên ghi xuống phiếu lấy từ danh mục, không tin
+     * chuỗi client gửi kèm (gửi "Hải Nam" mà id là nhà cung cấp khác thì phiếu sẽ mang hai tên).
+     */
+    let supplierName = data.supplier?.trim() || null
+    if (data.supplierId) {
+      const supplier = await this.supplierRepo.findById(data.supplierId)
+      if (!supplier) {
+        throw new BadRequestException(`Nhà cung cấp #${data.supplierId} không có trong danh mục`)
+      }
+      if (!supplier.isActive) {
+        throw new BadRequestException(
+          `Nhà cung cấp "${supplier.name}" (${supplier.code}) đã tắt hoạt động: ` +
+            'bật lại trước khi nhập hàng từ họ (nhập từ người đã ngừng giao hàng thì sổ mua hàng sai).',
+        )
+      }
+      supplierName = supplier.name
+    }
+
     const result = await this.ingredientRepo.createStockReceipt({
       ingredientId,
       quantity: data.quantity,
       unitCost: data.unitCost ?? 0,
       supplier: data.supplier,
+      supplierId: data.supplierId,
+      supplierName: supplierName ?? undefined,
       note: data.note,
       images: data.images,
       createdById,
@@ -101,7 +124,8 @@ export class IngredientService {
         stock: Number(ingredient.stock),
         quantity: data.quantity,
         unitCost: Number(ingredient.unitCost),
-        supplier: data.supplier ?? null,
+        supplier: supplierName,
+        supplierId: data.supplierId ?? null,
         images: data.images ?? [],
       },
       reason: data.note ?? null,
@@ -125,6 +149,14 @@ export class IngredientService {
       message: 'Success.StockReceipts',
       data: receipts.map((receipt) => ({
         ...receipt,
+        /**
+         * Đọc ưu tiên DANH MỤC: nhà cung cấp đổi tên thì phiếu cũ hiện tên mới. Phiếu chưa backfill
+         * (`supplierId = null`) mới rơi về chuỗi gõ tay ngày trước.
+         */
+        supplier: receipt.supplierRef?.name ?? receipt.supplier,
+        supplierId: receipt.supplierId ?? null,
+        supplierCode: receipt.supplierRef?.code ?? null,
+        supplierRef: undefined,
         unitCost: Number(receipt.unitCost),
         createdByName: receipt.createdBy?.name ?? null,
         createdBy: undefined,

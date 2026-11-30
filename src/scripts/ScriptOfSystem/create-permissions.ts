@@ -32,6 +32,9 @@ const StaffPolicy: RolePolicy = {
   REMINDERS: ['GET', 'POST', 'PATCH', 'DELETE'],
   RESERVATION: ['GET', 'POST'],
   INGREDIENTS: ['GET', 'POST', 'PUT', 'DELETE'],
+  // Danh mục nhà cung cấp: thủ kho nhập hàng hằng ngày phải chọn được nhà cung cấp, và khai mới
+  // khi gặp người bán lần đầu. Xoá vẫn bị chặn ở service nếu đã có phiếu nhập.
+  SUPPLIERS: ['GET', 'POST', 'PUT', 'DELETE'],
   RECIPES: ['GET', 'POST', 'PUT', 'DELETE'],
   UNIT: ['GET', 'POST', 'PATCH', 'DELETE'],
   'UNIT-CONVERSION': ['GET', 'POST', 'PATCH', 'DELETE'],
@@ -90,6 +93,8 @@ const AccountantPolicy: RolePolicy = {
   DASHBOARD: ['GET', 'POST'],
   // danh muc tai khoan ke toan: chi doc de doi chieu so
   'LEDGER-ACCOUNTS': ['GET'],
+  // danh mục nhà cung cấp: kế toán đọc để đối chiếu công nợ phải trả (đợt 3), không tự khai NCC
+  SUPPLIERS: ['GET'],
   // phiếu tính tiền đã cấp: kế toán đọc để đối chiếu với sổ cái, không tự cấp phiếu
   INVOICES: ['GET'],
   // kiểm kê/hao hụt: kế toán CHỈ ĐỌC để đối chiếu chi phí hao hụt với sổ, không tự chốt phiên

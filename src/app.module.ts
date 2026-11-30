@@ -10,6 +10,7 @@ import { BranchModule } from '@/routes/branch/branch.module'
 import { InvoiceModule } from '@/routes/invoice/invoice.module'
 import { OrderSplitModule } from '@/routes/order-split/order-split.module'
 import { StocktakeModule } from '@/routes/stocktake/stocktake.module'
+import { SupplierModule } from '@/routes/supplier/supplier.module'
 import { LedgerAccountModule } from '@/routes/ledger-account/ledger-account.module'
 import { MiddlewareConsumer, Module, NestModule, OnModuleInit } from '@nestjs/common'
 import { AppController } from './app.controller'
@@ -118,6 +119,7 @@ import { ReservationModule } from './routes/reservation/reservation.module';
     InvoiceModule,
     OrderSplitModule,
     StocktakeModule,
+    SupplierModule,
   ],
   controllers: [AppController],
   providers: [

@@ -326,6 +326,8 @@ model User {
   createdStocktakes           StocktakeSession[]    @relation("StocktakeSessionCreatedBy")
   closedStocktakes            StocktakeSession[]    @relation("StocktakeSessionClosedBy")
   createdStockWaste           StockWaste[]          @relation("StockWasteCreatedBy")
+  createdSuppliers            Supplier[]            @relation("SupplierCreatedBy")
+  updatedSuppliers            Supplier[]            @relation("SupplierUpdatedBy")
 
   @@index([phoneNumber])
   @@index([deletedAt])
@@ -1229,6 +1231,39 @@ model VoucherSnapshot {
   voucher         Voucher     @relation(fields: [voucherId], references: [id])
 }
 
+/// Nhà cung cấp — DANH MỤC, không phải chuỗi gõ tay trên từng phiếu nhập.
+///
+/// Trước đây `StockReceipt.supplier` là chuỗi tự do: cùng một nhà cung cấp gõ ba kiểu ("Cty Hải
+/// Nam", "hải nam", "Hải Nam  ") thành ba nhà cung cấp khác nhau, không tra được lịch sử mua, không
+/// có công nợ. Cột chuỗi đó **giữ nguyên** để backfill và để bản ghi cũ vẫn đọc được; đọc thì ưu
+/// tiên `supplierId`.
+///
+/// Xoá: chỉ xoá được khi CHƯA có phiếu nhập nào (cùng kiểu `LedgerAccount`). Đã có phiếu nhập thì
+/// tắt `isActive` — lịch sử mua phải còn đọc được.
+model Supplier {
+  id             Int            @id @default(autoincrement())
+  /// mã do người dùng khai (VD `NCC-HAINAM`) — báo cáo và phiếu nhập tham chiếu bằng mã
+  code           String         @unique @db.VarChar(50)
+  name           String         @db.VarChar(255)
+  phone          String?        @db.VarChar(30)
+  /// mã số thuế — để đối chiếu hoá đơn đầu vào, không bắt buộc (nhiều NCC nhỏ không có)
+  taxCode        String?        @db.VarChar(30)
+  note           String?        @db.VarChar(500)
+  /// công nợ đầu kỳ: DƯƠNG = quán còn nợ nhà cung cấp (đợt 3 dùng làm số dư mở sổ AP)
+  openingBalance Decimal        @default(0) @db.Decimal(14, 2)
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  createdById    Int?
+  updatedById    Int?
+  createdBy      User?          @relation("SupplierCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  updatedBy      User?          @relation("SupplierUpdatedBy", fields: [updatedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  stockReceipts  StockReceipt[]
+
+  @@index([name])
+  @@index([isActive])
+}
+
 /// *
 /// * RecipeIngredient: là bảng trung gian (junction table) để nối:
 /// * - 1 công thức (recipeId)
@@ -1245,8 +1280,12 @@ model StockReceipt {
   quantity     Float
   /// giá nhập cho 1 đơn vị trong lần này
   unitCost     Decimal    @default(0) @db.Decimal(14, 2)
-  /// nhà cung cấp (chuỗi tự do — chưa có danh mục NCC)
+  /// nhà cung cấp dạng CHUỖI TỰ DO — cột cũ, giữ cho bản ghi đã có và cho backfill.
+  /// Ghi mới thì vẫn ghi tên vào đây (dual-write) để đường đọc cũ/report cũ không trống,
+  /// nhưng đường đọc ưu tiên `supplierId`.
   supplier     String?    @db.VarChar(255)
+  supplierId   Int?
+  supplierRef  Supplier?  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   note         String?    @db.VarChar(500)
   /// ảnh bằng chứng (phiếu giao hàng, hàng thực tế) — URL từ /media
   images       String[]
@@ -1258,6 +1297,8 @@ model StockReceipt {
   createdAt    DateTime   @default(now())
 
   @@index([ingredientId, receivedAt])
+  /// tra lịch sử mua theo nhà cung cấp (đợt 2 đơn mua, đợt 3 công nợ) — không quét cả bảng phiếu
+  @@index([supplierId, receivedAt])
 }
 
 model SKURecipeIngredient {
@@ -1731,6 +1772,11 @@ enum AuditAction {
   ORDER_SPLIT_CREATED
   ORDER_SPLIT_PART_PAID
   ORDER_SPLIT_COMPLETED
+  /// danh mục nhà cung cấp (ticket #07): phiếu nhập và công nợ phải trả dựa vào danh mục này
+  SUPPLIER_CREATED
+  SUPPLIER_UPDATED
+  SUPPLIER_DEACTIVATED
+  SUPPLIER_DELETED
 }
 
 enum AuditEntityType {
@@ -1746,6 +1792,7 @@ enum AuditEntityType {
   CUSTOMER
   LEDGER_ACCOUNT
   RESERVATION
+  SUPPLIER
 }
 
 model AuditLog {

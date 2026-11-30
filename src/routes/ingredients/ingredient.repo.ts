@@ -161,6 +161,8 @@ export class IngredientRepo {
     quantity,
     unitCost,
     supplier,
+    supplierId,
+    supplierName,
     note,
     images,
     createdById,
@@ -169,6 +171,9 @@ export class IngredientRepo {
     quantity: number
     unitCost: number
     supplier?: string
+    /** nhà cung cấp trong danh mục; service đã kiểm tra tồn tại + đang hoạt động */
+    supplierId?: number
+    supplierName?: string
     note?: string
     images?: string[]
     createdById: number
@@ -209,7 +214,13 @@ export class IngredientRepo {
           ingredientId,
           quantity,
           unitCost: new Prisma.Decimal(unitCost),
-          supplier: supplier?.trim() || null,
+          /**
+           * Dual-write: chọn nhà cung cấp trong danh mục thì ghi CẢ `supplierId` và tên vào cột
+           * chuỗi cũ. Cột chuỗi là thứ báo cáo/đường đọc cũ dùng; để trống thì phiếu mới trông như
+           * phiếu chưa có nhà cung cấp ở mọi chỗ chưa biết đọc FK.
+           */
+          supplier: supplierName?.trim() || supplier?.trim() || null,
+          supplierId: supplierId ?? null,
           note: note?.trim() || null,
           images: images ?? [],
           stockAfter: newStock,
@@ -221,13 +232,16 @@ export class IngredientRepo {
     })
   }
 
-  /** Lịch sử nhập hàng của 1 nguyên liệu, mới nhất trước */
+  /** Lịch sử nhập hàng của 1 nguyên liệu, mới nhất trước. Kèm nhà cung cấp trong danh mục. */
   listStockReceipts(ingredientId: number, limit = 50) {
     return this.prismaService.stockReceipt.findMany({
       where: { ingredientId },
       orderBy: { receivedAt: 'desc' },
       take: limit,
-      include: { createdBy: { select: { name: true } } },
+      include: {
+        createdBy: { select: { name: true } },
+        supplierRef: { select: { id: true, code: true, name: true } },
+      },
     })
   }
 }
