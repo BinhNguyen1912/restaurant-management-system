@@ -1,13 +1,19 @@
-import { Injectable } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
 import { ReservationRepo } from './reservation.repo'
 import { StaffReservationQueryType } from './reservation.model'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
 import { roleName } from '@/shared/constants/role.constant'
-import { ForbiddenAccessException } from './reservation.error'
+import { ForbiddenAccessException, NotFoundReservationException } from './reservation.error'
+import { PrismaService } from '@/shared/service/prisma.service'
+import { resolveBranchScope } from '@/shared/service/branch.resolver'
+import { nextReservationStatus, reservationActionType, reservationActionsFor } from './reservation-state'
 
 @Injectable()
 export class ReservationManageService {
-  constructor(private readonly reservationRepo: ReservationRepo) {}
+  constructor(
+    private readonly reservationRepo: ReservationRepo,
+    private readonly prismaService: PrismaService,
+  ) {}
 
   private buildStaffWhere(query: StaffReservationQueryType) {
     const where: any = {}
@@ -39,5 +45,42 @@ export class ReservationManageService {
     }
     const where = await this.buildStaffWhere(query)
     return await this.reservationRepo.list(query, where)
+  }
+
+  /**
+   * Chuyển trạng thái một lượt đặt bàn bằng hành động nghiệp vụ (ticket #01).
+   *
+   * Ba lớp chặn, cố ý tách nhau:
+   *  1. **chi nhánh** — ADMIN xem mọi chi nhánh; vai trò khác chỉ đụng được lượt của chi nhánh
+   *     mình, lượt của chi nhánh khác trả 404 (không lộ là nó có tồn tại).
+   *  2. **chiều chuyển** — ma trận ở `reservation-state.ts`; sai chiều trả 400 và không ghi gì.
+   *  3. **đua** — repo chỉ ghi khi trạng thái cũ còn đúng; người thứ hai nhận 409, nhờ vậy
+   *     `check_in_time` không bị ghi đè.
+   */
+  async transition(id: number, action: reservationActionType, user: { userId: number; roleName: string }) {
+    const branchId = await resolveBranchScope(this.prismaService, { userId: user.userId, roleName: user.roleName })
+    const reservation = await this.reservationRepo.findByIdInBranch(id, branchId)
+    if (!reservation) throw NotFoundReservationException
+
+    const next = nextReservationStatus(action, reservation.status)
+    if (!next) {
+      throw new BadRequestException({
+        message: 'Error.ReservationStatusTransitionInvalid',
+        action,
+        currentStatus: reservation.status,
+        allowedActions: reservationActionsFor(reservation.status),
+      })
+    }
+
+    const updated = await this.reservationRepo.applyTransition({
+      reservation,
+      action,
+      next,
+      actor: { userId: user.userId, roleName: user.roleName },
+    })
+    // Người khác vừa đổi trước trong lúc mình đọc: không ghi đè, báo cho người bấm biết để tải lại
+    if (!updated) throw new ConflictException('Error.ReservationStatusChanged')
+
+    return { message: 'Success.ReservationStatusUpdated', data: updated }
   }
 }

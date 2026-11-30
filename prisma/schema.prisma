@@ -1641,6 +1641,9 @@ enum AuditAction {
   LEDGER_ACCOUNT_CREATED
   LEDGER_ACCOUNT_UPDATED
   LEDGER_ACCOUNT_DELETED
+  /// đổi trạng thái một lượt đặt bàn (lễ tân xác nhận / khách vào bàn / khách không tới /
+  /// hoàn tất / huỷ) — trạng thái quyết định chuyện gì xảy ra với tiền cọc, nên phải biết ai đổi
+  RESERVATION_STATUS_CHANGED
 }
 
 enum AuditEntityType {
@@ -1654,6 +1657,7 @@ enum AuditEntityType {
   INGREDIENT
   CUSTOMER
   LEDGER_ACCOUNT
+  RESERVATION
 }
 
 model AuditLog {

@@ -67,6 +67,9 @@ export const AUDIT_ACTIONS = [
   'LEDGER_ACCOUNT_CREATED',
   'LEDGER_ACCOUNT_UPDATED',
   'LEDGER_ACCOUNT_DELETED',
+  // đổi trạng thái lượt đặt bàn (lễ tân xác nhận / khách vào bàn / khách không tới / hoàn tất /
+  // huỷ) — trạng thái quyết định chuyện gì xảy ra với tiền cọc, nên phải biết ai đổi, từ đâu sang đâu
+  'RESERVATION_STATUS_CHANGED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
@@ -82,6 +85,7 @@ export const AUDIT_ENTITY_TYPES = [
   'USER',
   'INGREDIENT',
   'LEDGER_ACCOUNT',
+  'RESERVATION',
 ] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]

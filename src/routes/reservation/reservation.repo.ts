@@ -17,7 +17,10 @@ import { Request } from 'express'
 import { ReservationType } from '@/shared/models/shared-reservation.model'
 import { generateForVnp_TxnRef } from '@/shared/helper'
 import { TypeToOrderStatus } from '@/shared/constants/order.constant'
-import { Prisma } from '@prisma/client'
+import { TableStatus } from '@/shared/constants/table.constant'
+import { Prisma, ReservationStatus } from '@prisma/client'
+import { AuditLogService } from '@/shared/service/audit-log.service'
+import { reservationAction, reservationActionType } from './reservation-state'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException } from './reservation.error'
 import { CustomerRepo } from '@/routes/customer/customer.repo'
@@ -32,6 +35,7 @@ export class ReservationRepo {
     private readonly vnpayService: VnPayService,
     private readonly sharedTableNodeRepo: SharedTableNodeRepo,
     private readonly customerRepo: CustomerRepo,
+    private readonly auditLogService: AuditLogService,
   ) {}
 
   /**
@@ -318,6 +322,84 @@ export class ReservationRepo {
 
       throw error
     }
+  }
+
+  /**
+   * Lượt đặt bàn trong phạm vi được xem. `branchId` = undefined ⇒ ADMIN xem mọi chi nhánh; có id ⇒
+   * chỉ chi nhánh đó, nên lượt của chi nhánh khác trả `null` (rồi thành 404) thay vì lộ sự tồn tại.
+   */
+  async findByIdInBranch(id: number, branchId?: number) {
+    return this.prismaService.reservation.findFirst({
+      where: { id, deletedAt: null, ...(branchId ? { branchId } : {}) },
+    })
+  }
+
+  /**
+   * Ghi một lần chuyển trạng thái — đổi trạng thái, nhả bàn khi khách không tới/bị huỷ, và ghi
+   * nhật ký trong CÙNG một transaction: rollback thì không có chuyện "trạng thái cũ nhưng nhật ký
+   * bảo đã đổi".
+   *
+   * Điều kiện `status = trạng thái đã đọc` là chốt chặn đua: hai request cùng bấm "khách vào bàn"
+   * thì chỉ một cái ghi được, cái sau nhận 0 dòng ⇒ caller trả 409. Nhờ vậy `check_in_time` chỉ
+   * được ghi một lần, không phải bằng cách hy vọng.
+   *
+   * Trả `null` khi không còn đúng trạng thái cũ (người khác vừa đổi trước).
+   */
+  async applyTransition({
+    reservation,
+    action,
+    next,
+    actor,
+  }: {
+    reservation: { id: number; status: string; tableNodeId: number; branchId: number; check_in_time: Date | null }
+    action: reservationActionType
+    next: reservationStatusType
+    actor: { userId: number; roleName?: string | null }
+  }): Promise<ReservationType | null> {
+    const data: Prisma.ReservationUncheckedUpdateManyInput = {
+      status: next as ReservationStatus,
+      updatedById: actor.userId,
+    }
+    // `check_in_time` là mốc khách thực sự ngồi vào bàn: ghi lần đầu, không ghi đè lần sau
+    const checkInTime =
+      action === reservationAction.CHECK_IN && !reservation.check_in_time ? new Date() : null
+    if (checkInTime) data.check_in_time = checkInTime
+
+    return this.prismaService.$transaction(async (tx) => {
+      const written = await tx.reservation.updateMany({
+        where: { id: reservation.id, status: reservation.status as ReservationStatus, deletedAt: null },
+        data,
+      })
+      if (written.count === 0) return null
+
+      // Không tới / huỷ ⇒ bàn đang bị giữ cho lượt này phải về trống, nếu không bàn chết vĩnh viễn.
+      // Chỉ nhả khi bàn ĐANG là RESERVED: bàn đã có khách ngồi (OCCUPIED) thì việc đóng bàn là của
+      // luồng bàn (table-node), không phải của lượt đặt bàn.
+      if (action === reservationAction.CANCEL || action === reservationAction.NO_SHOW) {
+        await tx.tableNode.updateMany({
+          where: { id: reservation.tableNodeId, status: TableStatus.RESERVED },
+          data: { status: TableStatus.AVAILABLE },
+        })
+      }
+
+      const updated = await tx.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
+
+      await this.auditLogService.record(
+        {
+          actorId: actor.userId,
+          actorRole: actor.roleName ?? null,
+          action: 'RESERVATION_STATUS_CHANGED',
+          entityType: 'RESERVATION',
+          entityId: reservation.id,
+          before: { status: reservation.status },
+          after: { status: next, ...(checkInTime ? { checkInTime: checkInTime.toISOString() } : {}) },
+          branchId: reservation.branchId,
+        },
+        tx,
+      )
+
+      return updated
+    })
   }
 
   async list(query: ReservationQueryType, where: Prisma.ReservationWhereInput) {

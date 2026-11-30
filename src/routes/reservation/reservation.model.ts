@@ -88,6 +88,12 @@ export const ReservationQuerySchema = z.union([ReservationBaseQuerySchema, Staff
 
 export const reservationQuerySchema = PaginationQuerySchema.extend({})
 export const ReservationUnionSchema = z.union([ReservationSchema, reservationIncludeUrlVnpaySchema])
+
+/** `:id` của một lượt đặt bàn (dùng cho các route chuyển trạng thái) */
+export const ReservationParamsSchema = z.object({
+  id: z.coerce.number(),
+})
+export type ReservationParamsType = z.infer<typeof ReservationParamsSchema>
 export type ReservationBodyType = z.infer<typeof reservationBodySchema>
 export type ReservationIncludeUrlVnpayType = z.infer<typeof reservationIncludeUrlVnpaySchema>
 export type ReservationBaseQueryType = z.infer<typeof ReservationBaseQuerySchema>
