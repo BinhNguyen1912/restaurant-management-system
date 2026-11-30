@@ -1,12 +1,14 @@
 import {
   canApplyDeposit,
   canApplyPaymentFailure,
+  isReservationClosed,
   nextReservationStatus,
   releasesReservedTable,
   reservationActionsFor,
 } from './reservation-state'
 import { reservationSlotHoldingStatuses } from './reservation-slot'
 import { reservationStatusType } from '@/shared/constants/reservation.constant'
+import { ReservationStatus } from '@prisma/client'
 
 /**
  * Ma trận vòng đời đặt bàn (ticket #01).
@@ -124,6 +126,33 @@ describe('thanh toán cọc chỉ ghi được khi lượt còn chờ', () => {
     expect(canApplyPaymentFailure('PENDING')).toBe(true)
     for (const status of ['DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED', 'NO_SHOW']) {
       expect(canApplyPaymentFailure(status)).toBe(false)
+    }
+  })
+})
+
+/**
+ * Cọc về muộn chỉ được hoàn khi lượt đã đóng (ticket #03).
+ *
+ * Danh sách đọc từ enum Prisma, không chép tay: thêm một trạng thái thứ 8 mà quên khai báo thì nó
+ * rơi vào nhánh "giữ cọc" của handler — im lặng giữ tiền của khách — và không có gì bắt được. Test
+ * này bắt buộc người thêm trạng thái phải quyết định nó thuộc nhóm nào.
+ */
+describe('lượt đã đóng mới được hoàn cọc về muộn', () => {
+  const allStatuses = Object.values(ReservationStatus) as reservationStatusType[]
+
+  it('chỉ huỷ, khách không tới và đã hoàn tất là đã đóng', () => {
+    expect([...allStatuses.filter(isReservationClosed)].sort()).toEqual(['CANCELLED', 'COMPLETED', 'NO_SHOW'])
+  })
+
+  it('mọi trạng thái còn lại đều là lượt còn sống, không trạng thái nào vừa đóng vừa chờ cọc', () => {
+    expect([...allStatuses.filter((status) => !isReservationClosed(status))].sort()).toEqual([
+      'CHECKED_IN',
+      'CONFIRMED',
+      'DEPOSITED',
+      'PENDING',
+    ])
+    for (const status of allStatuses) {
+      expect(isReservationClosed(status) && canApplyDeposit(status)).toBe(false)
     }
   })
 })

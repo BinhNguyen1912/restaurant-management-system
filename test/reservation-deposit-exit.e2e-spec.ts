@@ -409,6 +409,8 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     expect((await liability(seed)).toNumber()).toBe(DEPOSIT)
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
     expect(payment.status).toBe('SUCCESS')
+    // và không phần nào của khoản cọc bị đánh dấu đã trả lại
+    expect(payment.refundedAmount.toNumber()).toBe(0)
   })
 
   it('gọi hoàn cọc hai lần: lần thứ hai không hoàn thêm, tiền hoàn không cộng dồn', async () => {
@@ -433,6 +435,61 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     expect(entries).toHaveLength(1)
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
     expect(payment.refundedAmount.toNumber()).toBe(DEPOSIT)
+  })
+
+  it('hai giao dịch cọc khác nhau về sau khi lượt đã đóng: hoàn hai lần, không đụng khoá của nhau', async () => {
+    const seed = await seedDeposit({ kind: 'PREPAYMENT', status: 'CANCELLED' })
+
+    await prisma.$transaction(async (tx) => {
+      await reservationPaymentHandler.handleSuccess({
+        orders: [seed.order],
+        vnpTxnRef: `e2e-late-a-${seed.reservation.id}`,
+        amount: DEPOSIT,
+        tx,
+      })
+    })
+
+    // giao dịch thứ hai của cùng lượt: một lần thu cọc nữa về muộn
+    const secondPayment = await prisma.payment.create({
+      data: {
+        amount: DEPOSIT,
+        method: 'VNPAY',
+        status: 'SUCCESS',
+        paidAt: new Date(),
+        branchId: seed.table.branchId,
+        orderId: seed.order.id,
+        transactionId: `e2e-late-b-${seed.reservation.id}`,
+      },
+    })
+    createdPaymentIds.push(secondPayment.id)
+    const secondReceipt = await ledgerPosting.postEntry({
+      branchId: seed.table.branchId,
+      refType: 'RESERVATION_DEPOSIT',
+      refId: secondPayment.id,
+      idempotencyKey: `e2e:deposit:${secondPayment.id}`,
+      memo: `Cọc VNPay lần hai reservation #${seed.reservation.id}`,
+      lines: [
+        { accountCode: 'VNPAY_CLEARING', direction: 'DEBIT', amount: DEPOSIT, orderId: seed.order.id, paymentId: secondPayment.id },
+        { accountCode: 'DEPOSIT_LIABILITY', direction: 'CREDIT', amount: DEPOSIT, orderId: seed.order.id, paymentId: secondPayment.id },
+      ],
+    })
+    createdEntryIds.push(secondReceipt.id)
+
+    // khoá idempotent theo mã giao dịch: giao dịch khác thì bút toán khác, không ném 409 vì trùng khoá
+    await prisma.$transaction(async (tx) => {
+      await reservationPaymentHandler.handleSuccess({
+        orders: [seed.order],
+        vnpTxnRef: `e2e-late-b-${seed.reservation.id}`,
+        amount: DEPOSIT,
+        tx,
+      })
+    })
+
+    const entries = await prisma.ledgerEntry.findMany({
+      where: { refType: 'RESERVATION_DEPOSIT_REFUND', refId: seed.reservation.id },
+    })
+    expect(entries).toHaveLength(2)
+    expect((await liability(seed)).toNumber()).toBe(0)
   })
 
   it('bấm huỷ hai lần chỉ có một bút toán phạt cọc', async () => {

@@ -74,9 +74,10 @@ export class SharedOrdersRepo {
    * + đảo, không sửa bản gốc), đảo luôn giá vốn, và đánh dấu `Payment` đã hoàn.
    *
    * Tìm bút toán theo **đơn** (`LedgerLine.orderId`) chứ không theo `Order.paymentId`: đơn có cọc
-   * thì phần còn lại được thu bằng một `Payment` MỚI (`collected`) và bút toán mang `refId` của
-   * payment đó, trong khi `Order.paymentId` vẫn trỏ về payment cọc. Tìm theo payment cọc thì không
-   * thấy bút toán nào, và code cũ bỏ qua trong im lặng — doanh thu của đơn đã huỷ ở lại sổ.
+   * thì phần còn lại được thu bằng một `Payment` MỚI (`collected`), bút toán mang `refId` của
+   * payment đó và `Order.paymentId` được trỏ sang nó, trong khi bút toán nhận cọc mang `refId` của
+   * payment cọc. Tìm theo `Order.paymentId` thì chỉ thấy một nửa số bút toán của đơn, và code cũ bỏ
+   * qua trong im lặng — doanh thu của đơn đã huỷ ở lại sổ.
    *
    * `idempotencyKey` theo bút toán gốc (+ `reversalOfId` UNIQUE) ⇒ huỷ 2 lần chỉ sinh 1 bút toán đảo.
    *

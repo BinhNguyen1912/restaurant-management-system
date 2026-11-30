@@ -110,7 +110,7 @@ export class ReconciliationService {
       const maxQueries = 50
 
       for (const payment of vnpayPayments.slice(0, maxQueries)) {
-        const reference = await this.resolveVnpayReference(payment.id)
+        const reference = await this.resolveVnpayReference(payment.id, payment.transactionId)
         if (!reference) {
           vnpaySkipped = 'không tìm thấy PaymentIntent (mã giao dịch VNPay)'
           continue
@@ -183,8 +183,22 @@ export class ReconciliationService {
   /**
    * VNPay querydr cần `vnp_TxnRef` (PaymentIntent.reference) chứ không phải transactionId,
    * và cần ngày tạo để ký request.
+   *
+   * Tra **thẳng theo mã giao dịch** trước: `Payment.transactionId` chính là `vnp_TxnRef`, và
+   * `PaymentIntent.reference` là duy nhất. Đường vòng qua `Order.paymentId` sẽ đứt mỗi khi đơn được
+   * thu bằng một Payment mới (hoá đơn có cọc, phần còn lại thu tiền mặt) — lúc đó payment cọc không
+   * còn đơn nào trỏ tới và đối soát lặng lẽ bỏ qua nó thay vì so với cổng. Giữ đường vòng làm dự
+   * phòng cho các payment cũ chưa ghi `transactionId`.
    */
-  private async resolveVnpayReference(paymentId: number) {
+  private async resolveVnpayReference(paymentId: number, transactionId?: string | null) {
+    if (transactionId) {
+      const direct = await this.prismaService.paymentIntent.findUnique({
+        where: { reference: transactionId },
+        select: { reference: true, createdAt: true },
+      })
+      if (direct) return direct
+    }
+
     const orders = await this.prismaService.order.findMany({ where: { paymentId }, select: { id: true } })
     if (!orders.length) return null
     const intent = await this.prismaService.paymentIntent.findFirst({

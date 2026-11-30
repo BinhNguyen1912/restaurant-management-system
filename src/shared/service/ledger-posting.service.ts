@@ -308,9 +308,11 @@ export class LedgerPostingService {
       select: { id: true, paymentId: true },
     })
     const orderIds = orders.map((order) => order.id)
-    // Payment của lượt đọc từ chính các đơn (`Payment.orderId`), không chỉ từ `Order.paymentId`:
-    // `Order.paymentId` bị trỏ sang lần thu khác khi hoá đơn được thu bằng một Payment mới, còn bút
-    // toán nhận cọc thì vẫn gắn với payment cũ. Đọc theo `Order.paymentId` là mất dấu khoản cọc thật.
+    // Payment của lượt = các Payment gắn vào đơn (`Payment.orderId`, do đường thu tiền mặt tạo) cộng
+    // `Order.paymentId`. Payment cọc VNPay **không** mang `orderId`, nên sau khi hoá đơn được thu bằng
+    // một Payment mới (đơn bị trỏ sang Payment đó) nó chỉ còn tìm được qua các dòng sổ của chính bút
+    // toán cọc — vì thế phạm vi `orderId` bên dưới mới là đường chính, còn danh sách payment này là
+    // đường phụ cho những dòng sổ cũ không gắn `orderId`.
     const payments =
       orderIds.length > 0
         ? await client.payment.findMany({ where: { orderId: { in: orderIds } }, select: { id: true } })
