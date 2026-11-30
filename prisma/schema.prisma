@@ -39,6 +39,11 @@ enum LedgerRefType {
   ORDER_PAID_CASH
   ORDER_PAID_VNPAY
   RESERVATION_DEPOSIT
+  /// Khách huỷ / không tới với cọc bảo đảm: Nợ DEPOSIT_LIABILITY / Có DEPOSIT_FORFEIT — phạt cọc,
+  /// không phải doanh thu bán hàng, không GTGT (ticket #03)
+  RESERVATION_DEPOSIT_FORFEIT
+  /// Khách huỷ / không tới với cọc trả trước: Nợ DEPOSIT_LIABILITY / Có VNPAY_CLEARING (ticket #03)
+  RESERVATION_DEPOSIT_REFUND
   DEPOSIT_SETTLED
   REFUND
   REVERSAL

@@ -29,6 +29,8 @@ import {
 import { reservationOverlapRange, reservationSlotHoldingStatuses, reservationSlotWindow } from './reservation-slot'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException, reservationSlotTakenException } from './reservation.error'
+import { depositExitTreatment } from './reservation-deposit'
+import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
 import { CustomerRepo } from '@/routes/customer/customer.repo'
 import { normalizeCustomerPhone } from '@/routes/customer/customer.identity'
 import { CONSENT_POLICY_VERSION, currentConsents } from '@/routes/customer/customer.consent-policy'
@@ -42,6 +44,7 @@ export class ReservationRepo {
     private readonly sharedTableNodeRepo: SharedTableNodeRepo,
     private readonly customerRepo: CustomerRepo,
     private readonly auditLogService: AuditLogService,
+    private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
   /**
@@ -443,7 +446,10 @@ export class ReservationRepo {
     next,
     actor,
   }: {
-    reservation: Pick<Reservation, 'id' | 'status' | 'tableNodeId' | 'branchId' | 'check_in_time'>
+    reservation: Pick<
+      Reservation,
+      'id' | 'status' | 'tableNodeId' | 'branchId' | 'check_in_time' | 'depositKind' | 'depositAmount'
+    >
     action: reservationActionType
     next: reservationStatusType
     actor: { userId: number; roleName?: string | null }
@@ -476,6 +482,11 @@ export class ReservationRepo {
 
       const updated = await tx.reservation.findUniqueOrThrow({ where: { id: reservation.id } })
 
+      // Tiền cọc đi theo đúng lần chuyển này (ticket #03): huỷ / không tới với cọc bảo đảm là phạt
+      // cọc, với cọc trả trước là hoàn tiền. Nằm trong cùng transaction nên không có cảnh trạng
+      // thái đã đổi mà sổ chưa ghi — hoặc ngược lại.
+      await this.settleDepositOnExit(tx, { reservation, status: next })
+
       await this.auditLogService.record(
         {
           actorId: actor.userId,
@@ -492,6 +503,50 @@ export class ReservationRepo {
 
       return updated
     })
+  }
+
+  /**
+   * Ghi sổ phần tiền cọc khi lượt đặt bàn kết thúc xấu (ticket #03).
+   *
+   * Luật *cách ghi* nằm ở `reservation-deposit.ts` (thuần, có test riêng); *bao nhiêu* thì đọc từ
+   * sổ cái — cọc đã tất toán vào hoá đơn thì số dư bằng 0 và không có bút toán nào được ghi, nên
+   * không thể phạt/hoàn hai lần cho một khoản tiền.
+   */
+  private async settleDepositOnExit(
+    tx: Prisma.TransactionClient,
+    {
+      reservation,
+      status,
+    }: {
+      reservation: Pick<Reservation, 'id' | 'branchId' | 'depositKind' | 'depositAmount'>
+      status: reservationStatusType
+    },
+  ) {
+    const treatment = depositExitTreatment({
+      status,
+      kind: reservation.depositKind,
+      depositAmount: reservation.depositAmount,
+    })
+    if (treatment === 'NONE') return
+
+    const orders = await tx.order.findMany({
+      where: { reservationId: reservation.id, deletedAt: null },
+      select: { id: true },
+    })
+    const input = {
+      reservationId: reservation.id,
+      orderIds: orders.map((order) => order.id),
+      branchId: reservation.branchId,
+    }
+
+    if (treatment === 'FORFEIT') {
+      await this.ledgerPosting.forfeitReservationDeposit(input, tx)
+      return
+    }
+    await this.ledgerPosting.refundReservationDeposit(
+      { ...input, reason: 'Hoàn cọc vì lượt đặt bàn bị huỷ hoặc khách không tới' },
+      tx,
+    )
   }
 
   async list(query: ReservationQueryType, where: Prisma.ReservationWhereInput) {
