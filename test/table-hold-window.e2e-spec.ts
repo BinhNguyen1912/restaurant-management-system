@@ -73,7 +73,11 @@ describe('Bàn có lượt đặt: chỉ chặn phục vụ tại chỗ khi khun
         },
       },
     })
-    const inStock = candidates.find((sku) => sku.skuRecipeIngredients.every((line) => line.ingredient.stock >= line.quantity))
+    // `every()` trên mảng RỖNG trả true, nên phải đòi có ít nhất một dòng công thức: SKU chưa khai
+    // định lượng vẫn lọt qua điều kiện cũ rồi bị tạo đơn từ chối, đúng thông điệp như thiếu tồn kho.
+    const inStock = candidates.find(
+      (sku) => sku.skuRecipeIngredients.length > 0 && sku.skuRecipeIngredients.every((line) => line.ingredient.stock >= line.quantity),
+    )
     if (!inStock) throw new Error('DB dev không còn món nào đủ nguyên liệu để test luồng gọi món tại bàn')
     return inStock.id
   }

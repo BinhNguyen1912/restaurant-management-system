@@ -250,8 +250,10 @@ describe('Chống trùng giờ đặt bàn (e2e)', () => {
         },
       },
     })
-    const inStock = candidates.find((sku) =>
-      sku.skuRecipeIngredients.every((line) => line.ingredient.stock >= line.quantity),
+    // `every()` trên mảng RỖNG trả true: SKU chưa khai định lượng vẫn lọt, rồi tạo đơn bị từ chối
+    // với đúng thông điệp của "thiếu tồn kho" — nên phải đòi có ít nhất một dòng công thức.
+    const inStock = candidates.find(
+      (sku) => sku.skuRecipeIngredients.length > 0 && sku.skuRecipeIngredients.every((line) => line.ingredient.stock >= line.quantity),
     )
     if (!inStock) throw new Error('DB dev không còn món nào đủ nguyên liệu để test nhánh đặt món trước')
     const sku = { id: inStock.id }
