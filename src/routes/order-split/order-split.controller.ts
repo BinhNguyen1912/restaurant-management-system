@@ -5,6 +5,7 @@ import { ActiveUser } from '@/shared/decorators/active-user.decorator'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
 import {
   CreateOrderSplitDTO,
+  GuestOpenOrderSplitResDTO,
   OrderSplitParamDTO,
   OrderSplitPartParamDTO,
   OrderSplitResDTO,
@@ -32,6 +33,8 @@ export class OrderSplitController {
 
   /** Hoá đơn của khách đã tách chưa (null = chưa) — gọi trước khi thu cả loạt */
   @Get('guest/:guestId')
+  // cùng khuôn với :id — thiếu serializer là tiền trả về dạng chuỗi, FE tự cộng là sai số
+  @ZodSerializerDto(GuestOpenOrderSplitResDTO)
   async getOpenByGuest(@Param('guestId') guestId: string, @ActiveUser() user: AccessTokenPayload) {
     return await this.orderSplitService.getOpenByGuest(Number(guestId), user)
   }

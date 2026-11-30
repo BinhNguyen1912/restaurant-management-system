@@ -36,7 +36,8 @@ export class OrderSplitService {
 
   /** Hoá đơn của khách đang ngồi đã được tách chưa — màn hình thu tiền gọi trước khi thu cả loạt */
   async getOpenByGuest(guestId: number, user: AccessTokenPayload) {
-    return await this.orderSplitRepo.findOpenByGuest(guestId, await this.branchOf(user))
+    const split = await this.orderSplitRepo.findOpenByGuest(guestId, await this.branchOf(user))
+    return { split }
   }
 
   async payPart(id: number, partIndex: number, note: string | undefined, user: AccessTokenPayload) {

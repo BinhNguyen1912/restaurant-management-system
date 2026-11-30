@@ -346,6 +346,25 @@ describe('Tách hoá đơn (e2e)', () => {
     expect(receipt.body.branch.name).toContain('tách bill')
   })
 
+  it('đường "hoá đơn của khách đã tách chưa" trả ĐỦ các phần để màn hình thu tiền dựng danh sách', async () => {
+    const guest = await makeGuest()
+    await makeMixedBill(guest.id)
+    const split = await createSplit({ guestId: guest.id, mode: 'BY_GUESTS', partCount: 3 }).expect(201)
+
+    const res = await api().get('/order-splits/guest/' + guest.id).set(auth()).expect(200)
+    // thiếu `parts` là màn hình không có nút nào để bấm — lỗi này đã lọt qua e2e một lần, chỉ lộ ra
+    // ở lượt bấm thật, nên phải ghim bằng đúng hình dạng màn hình cần
+    expect(res.body.split.id).toBe(split.body.id)
+    expect(res.body.split.parts).toHaveLength(3)
+    expect(res.body.split.totalAmount).toBe(split.body.totalAmount)
+
+    // khách không có kế hoạch tách: null, không phải lỗi
+    const other = await makeGuest()
+    await makeMixedBill(other.id)
+    const none = await api().get('/order-splits/guest/' + other.id).set(auth()).expect(200)
+    expect(none.body.split).toBe(null)
+  })
+
   it('tách lần hai khi đang có kế hoạch mở: từ chối, không đẻ kế hoạch chồng nhau', async () => {
     const guest = await makeGuest()
     await makeMixedBill(guest.id)

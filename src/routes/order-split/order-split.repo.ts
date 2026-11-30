@@ -245,12 +245,18 @@ export class OrderSplitRepo {
     return split
   }
 
-  /** Phần đang mở của một khách — màn hình thu tiền dùng để biết "hoá đơn này đã tách rồi" */
+  /**
+   * Kế hoạch tách đang mở của một khách. Trả về ĐÚNG hình dạng của `getById` (kèm `parts`): màn hình
+   * thu tiền dựng danh sách phần từ chính kết quả này, nên trả thiếu `parts` là màn hình không có gì
+   * để bấm — đúng lỗi đã lọt qua e2e và chỉ lộ ra ở lượt bấm thật.
+   */
   async findOpenByGuest(guestId: number, branchId?: number) {
-    return this.prismaService.orderSplit.findFirst({
+    const open = await this.prismaService.orderSplit.findFirst({
       where: { guestId, status: 'OPEN', ...(branchId ? { branchId } : {}) },
-      select: { id: true, partCount: true, totalAmount: true },
+      select: { id: true },
     })
+    if (!open) return null
+    return this.getById(open.id, branchId)
   }
 
   /**

@@ -98,6 +98,10 @@ export const OrderSplitSchema = z.object({
   parts: z.array(OrderSplitPartSchema),
 })
 
+/** "Hoá đơn của khách đã tách chưa" — null là CHƯA tách (không phải lỗi), nên phải bọc trong object:
+ * serializer của route không nhận body null. */
+export const GuestOpenOrderSplitSchema = z.object({ split: OrderSplitSchema.nullable() })
+
 /** Phiếu in cho MỘT phần — chứng từ nội bộ, không phải hoá đơn điện tử */
 export const SplitPartReceiptSchema = z.object({
   /** số chứng từ của phần: `<mã chi nhánh>-SPLIT-<id>-<phần>` */
