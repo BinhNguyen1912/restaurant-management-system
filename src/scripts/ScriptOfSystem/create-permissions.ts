@@ -44,6 +44,8 @@ const StaffPolicy: RolePolicy = {
   INVOICES: ['GET', 'POST'],
   // Tách hoá đơn: thu ngân tách và thu từng phần (tiền vẫn đi qua Payment + sổ như cũ)
   'ORDER-SPLITS': ['GET', 'POST'],
+  // Kiểm kê + hao hụt: thủ kho đếm, ghi số đếm, chốt phiên và ghi hao hụt ngoài phiên
+  STOCKTAKES: ['GET', 'POST', 'PATCH'],
   // Nhật ký sổ cái + đối soát: dữ liệu kế toán, chỉ ADMIN (STAFF xem được ca/két của mình)
   LEDGER: [],
   // Báo cáo doanh thu (đọc projection từ sổ cái): dữ liệu tài chính, chỉ ADMIN
@@ -90,6 +92,8 @@ const AccountantPolicy: RolePolicy = {
   'LEDGER-ACCOUNTS': ['GET'],
   // phiếu tính tiền đã cấp: kế toán đọc để đối chiếu với sổ cái, không tự cấp phiếu
   INVOICES: ['GET'],
+  // kiểm kê/hao hụt: kế toán CHỈ ĐỌC để đối chiếu chi phí hao hụt với sổ, không tự chốt phiên
+  STOCKTAKES: ['GET'],
   // noi dung menu de biet mon nao ban chay (chi doc)
   PRODUCT: ['GET'],
   CATEGORY: ['GET'],

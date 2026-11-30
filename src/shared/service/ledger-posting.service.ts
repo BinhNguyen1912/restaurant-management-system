@@ -32,6 +32,12 @@ export type LedgerRefType =
   | 'CASH_MOVEMENT'
   /** Mở ca: tiền lẻ đầu ca vào két (Nợ CASH / Có CASH_FLOAT_SOURCE) */
   | 'SHIFT_OPENING_FLOAT'
+  /**
+   * Kiểm kê / hao hụt (ticket #06, F3): Nợ INVENTORY_SHRINKAGE / Có INVENTORY khi thiếu, đảo lại khi
+   * thừa. Cố ý KHÔNG phải COGS — hao hụt không phải giá vốn của món đã bán, và trộn hai thứ vào một
+   * tài khoản là mất khả năng đọc "kỳ này bán được bao nhiêu, mất bao nhiêu".
+   */
+  | 'STOCK_ADJUSTMENT'
 
 export type PostEntryInput = {
   branchId: number

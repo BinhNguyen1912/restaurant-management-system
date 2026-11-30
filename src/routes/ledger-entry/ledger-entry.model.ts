@@ -22,6 +22,8 @@ export const LedgerRefTypeSchema = z.enum([
   'CASH_MOVEMENT',
   /** Tiền lẻ đầu ca: thiếu giá trị này thì GET /ledger/entries trả 500 ngay khi có ca đã mở */
   'SHIFT_OPENING_FLOAT',
+  /** Điều chỉnh kiểm kê / hao hụt (ticket #06, F3) — cùng lý do: thiếu là 500 khi có phiên đã chốt */
+  'STOCK_ADJUSTMENT',
 ])
 
 export const LedgerEntryStatusSchema = z.enum(['DRAFT', 'POSTED'])

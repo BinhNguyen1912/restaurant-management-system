@@ -56,6 +56,9 @@ enum LedgerRefType {
   CASH_MOVEMENT
   /// Mở ca: tiền lẻ đầu ca vào két (Nợ CASH / Có CASH_FLOAT_SOURCE)
   SHIFT_OPENING_FLOAT
+  /// Kiểm kê / hao hụt (ticket #06, F3): Nợ INVENTORY_SHRINKAGE / Có INVENTORY khi thiếu,
+  /// đảo lại khi thừa. KHÔNG dùng COGS: hao hụt không phải giá vốn của món đã bán.
+  STOCK_ADJUSTMENT
 }
 
 model LedgerAccount {
@@ -320,6 +323,9 @@ model User {
   createdVouchers             Voucher[]             @relation("VoucherCreateBy")
   updatedVouchers             Voucher[]             @relation("VoucherUpdateBy")
   createdOrderSplits          OrderSplit[]          @relation("OrderSplitCreateBy")
+  createdStocktakes           StocktakeSession[]    @relation("StocktakeSessionCreatedBy")
+  closedStocktakes            StocktakeSession[]    @relation("StocktakeSessionClosedBy")
+  createdStockWaste           StockWaste[]          @relation("StockWasteCreatedBy")
 
   @@index([phoneNumber])
   @@index([deletedAt])
@@ -654,7 +660,7 @@ model Socket {
 }
 
 model Guest {
-  id                    Int       @id @default(autoincrement())
+  id                    Int          @id @default(autoincrement())
   name                  String
   refreshToken          String?
   refreshTokenExpiresAt DateTime?
@@ -662,15 +668,15 @@ model Guest {
   updatedById           Int?
   deletedById           Int?
   deletedAt             DateTime?
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
   tableNodeId           Int
-  createdBy             User?     @relation("GuestCreateBy", fields: [createdById], references: [id], onDelete: NoAction)
-  deletedBy             User?     @relation("GuestDeleteBy", fields: [deletedById], references: [id], onDelete: NoAction)
-  tableNode             TableNode @relation(fields: [tableNodeId], references: [id], onUpdate: NoAction)
-  updatedBy             User?     @relation("GuestUpdateBy", fields: [updatedById], references: [id], onDelete: NoAction)
-  messages              Message[] @relation("FromGuest")
-  receivedMessages      Message[] @relation("ToGuest")
+  createdBy             User?        @relation("GuestCreateBy", fields: [createdById], references: [id], onDelete: NoAction)
+  deletedBy             User?        @relation("GuestDeleteBy", fields: [deletedById], references: [id], onDelete: NoAction)
+  tableNode             TableNode    @relation(fields: [tableNodeId], references: [id], onUpdate: NoAction)
+  updatedBy             User?        @relation("GuestUpdateBy", fields: [updatedById], references: [id], onDelete: NoAction)
+  messages              Message[]    @relation("FromGuest")
+  receivedMessages      Message[]    @relation("ToGuest")
   orders                Order[]
   /// các lần tách hoá đơn của khách này (ticket #05)
   orderSplits           OrderSplit[]
@@ -1179,6 +1185,8 @@ model Ingredient {
   unit                Unit                  @relation(fields: [unitId], references: [name], onDelete: NoAction, onUpdate: NoAction)
   updatedBy           User?                 @relation("ingredientUpdateBy", fields: [updatedById], references: [id])
   skuRecipeIngredient SKURecipeIngredient[]
+  stocktakeLines      StocktakeLine[]
+  stockWaste          StockWaste[]
 }
 
 model Voucher {
@@ -1806,4 +1814,94 @@ model LoginAttempt {
   @@index([ip, createdAt])
   /// dọn theo thời hạn lưu
   @@index([createdAt])
+}
+
+enum StocktakeStatus {
+  OPEN
+  CLOSED
+  CANCELLED
+}
+
+/// Lý do chênh lệch — vé bắt buộc mỗi dòng lệch phải có một lý do trong danh sách ĐÓNG này, vì
+/// "không rõ vì sao" là câu trả lời vô nghĩa cho một quyết định ghi đè sổ kho.
+enum StockVarianceReason {
+  LOST
+  DAMAGED
+  BROKEN
+  WRONG_ENTRY
+}
+
+/// Kiểm kê kho (ticket #06, F3): một phiên chụp tồn sổ lúc mở, ghi số đếm thực tế, và khi chốt thì
+/// ghi đè tồn bằng số đếm kèm MỘT bút toán điều chỉnh.
+///
+/// Chênh lệch đo tại **lúc chốt** (`StocktakeLine.bookQtyAtClose`), không phải lúc mở: quán vẫn bán
+/// trong lúc kiểm kê, nên lấy mốc mở phiên sẽ biến mọi món bán được trong lúc đếm thành "mất trộm".
+/// `bookQtyAtOpen` giữ lại chỉ để đối chiếu/audit.
+model StocktakeSession {
+  id            Int             @id @default(autoincrement())
+  code          String          @unique @db.VarChar(50)
+  branchId      Int
+  status        StocktakeStatus @default(OPEN)
+  openedAt      DateTime        @default(now())
+  closedAt      DateTime?
+  note          String?         @db.VarChar(500)
+  /// Bút toán điều chỉnh sinh ra lúc chốt (null = chưa chốt, hoặc chốt mà không lệch dòng nào)
+  ledgerEntryId Int?
+  createdById   Int?
+  closedById    Int?
+  createdBy     User?           @relation("StocktakeSessionCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  closedBy      User?           @relation("StocktakeSessionClosedBy", fields: [closedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  lines         StocktakeLine[]
+
+  @@index([branchId, status])
+  @@index([openedAt])
+}
+
+model StocktakeLine {
+  id              Int                  @id @default(autoincrement())
+  sessionId       Int
+  ingredientId    Int
+  session         StocktakeSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  ingredient      Ingredient           @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  /// tồn sổ lúc MỞ phiên — chỉ để đối chiếu
+  bookQtyAtOpen   Float
+  /// số đếm thực tế trên kệ; null = chưa đếm (chốt phiên bắt buộc đếm hết)
+  countedQty      Float?
+  /// tồn sổ đọc ngay trước khi ghi đè, trong transaction chốt (đã trừ phần bán trong lúc kiểm kê)
+  bookQtyAtClose  Float?
+  /// countedQty - bookQtyAtClose; âm = thiếu
+  variance        Float?
+  reason          StockVarianceReason?
+  /// giá vốn 1 đơn vị chụp lúc chốt — báo cáo hao hụt ra tiền phải dùng giá của lúc đó
+  unitCost        Decimal?             @db.Decimal(14, 2)
+  /// variance * unitCost (âm = thiếu)
+  adjustmentValue Decimal?             @db.Decimal(14, 2)
+  note            String?              @db.VarChar(500)
+
+  @@unique([sessionId, ingredientId])
+  @@index([ingredientId])
+}
+
+/// Hao hụt/huỷ nguyên liệu NGOÀI phiên kiểm kê (rơi vỡ, hết hạn, sơ chế hỏng): trừ kho và ghi bút
+/// toán ngay tại lúc ghi nhận, không chờ phiên.
+model StockWaste {
+  id            Int                 @id @default(autoincrement())
+  branchId      Int
+  ingredientId  Int
+  ingredient    Ingredient          @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  quantity      Float
+  reason        StockVarianceReason
+  note          String?             @db.VarChar(500)
+  occurredAt    DateTime            @default(now())
+  unitCost      Decimal             @default(0) @db.Decimal(14, 2)
+  value         Decimal             @default(0) @db.Decimal(14, 2)
+  /// tồn sau khi trừ, để đọc lại biết đã trừ đúng
+  stockAfter    Float
+  ledgerEntryId Int?
+  createdById   Int?
+  createdBy     User?               @relation("StockWasteCreatedBy", fields: [createdById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  createdAt     DateTime            @default(now())
+
+  @@index([ingredientId, occurredAt])
+  @@index([branchId, occurredAt])
 }
