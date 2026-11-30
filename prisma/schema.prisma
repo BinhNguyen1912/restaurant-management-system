@@ -786,6 +786,8 @@ model Customer {
   redemptions  PointRedemption[]
   /// nhật ký đồng ý xử lý dữ liệu cá nhân (mỗi lần đồng ý/rút là một dòng, không sửa)
   consents     ConsentLog[]
+  /// các chiến dịch quảng cáo đã gửi cho khách này (log từng lần gửi, không chứa PII)
+  campaignRecipients CampaignRecipient[]
 
   @@index([deletedAt, createdAt])
 }
@@ -826,6 +828,73 @@ model ConsentLog {
   createdBy User?    @relation("ConsentLogCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([customerId, purpose, createdAt])
+}
+
+/// Phân khúc khách hàng cho chiến dịch quảng cáo (F6).
+///
+/// Thành viên KHÔNG được lưu ở đâu cả: mỗi lần xem trước và mỗi lần gửi đều tính lại từ đơn đã thu
+/// tiền. Lưu cứng danh sách là mở đường cho hai con số lệch nhau — khách vừa đổi hành vi (quay lại,
+/// chi thêm, ngủ đông) mà danh sách cũ vẫn còn, và không ai biết nó cũ từ bao giờ.
+enum CampaignSegment {
+  /// đơn ĐÃ THU TIỀN đầu tiên nằm trong `segmentDays` ngày trở lại — khách vừa tới lần đầu
+  NEW
+  /// đã có ≥ 2 đơn đã thu tiền: đã quay lại ít nhất một lần
+  RETURNING
+  /// tổng chi tiêu đã thu tiền ≥ `segmentAmount` đồng
+  HIGH_SPENDER
+  /// đơn đã thu tiền gần nhất cách đây ≥ `segmentDays` ngày — khách cũ lâu không tới
+  DORMANT
+}
+
+/// Kênh quán dùng để gửi. Hệ thống KHÔNG có cổng gửi tin (không SMS/email/push), nên đây là nhãn
+/// để người vận hành biết lấy danh sách ra gửi bằng gì — không phải nơi hệ thống tự gửi.
+enum CampaignChannel {
+  SMS
+  ZALO
+  OTHER
+}
+
+/// Một chiến dịch đã chốt danh sách người nhận.
+model Campaign {
+  id            Int             @id @default(autoincrement())
+  name          String          @db.VarChar(255)
+  /// nội dung tin nhắn (văn bản của quán, không chứa dữ liệu cá nhân của khách)
+  message       String
+  segment       CampaignSegment
+  /// tham số phân khúc đã dùng lúc gửi: NEW/DORMANT cần `segmentDays`, HIGH_SPENDER cần `segmentAmount`
+  segmentDays   Int?
+  segmentAmount Decimal?        @db.Decimal(14, 2)
+  channel       CampaignChannel
+  /// số người nhận của lần xem trước ngay trước khi gửi — dùng để chặn gửi khi danh sách đã đổi
+  previewCount  Int
+  /// số dòng thực tế đã ghi = số người thực sự nhận. Chốt lúc gửi, KHÔNG tính lại sau.
+  recipientCount Int
+  sentAt        DateTime        @default(now())
+
+  recipients CampaignRecipient[]
+
+  @@index([sentAt])
+}
+
+/// MỘT DÒNG = MỘT KHÁCH TRONG MỘT CHIẾN DỊCH (log từng lần gửi).
+///
+/// Cố ý KHÔNG lưu SĐT/tên/email: danh tính nằm ở `Customer`, dòng này chỉ trỏ tới. Ẩn danh hoá hồ
+/// sơ khách thì log mất liên hệ với con người mà vẫn đếm được "đã gửi bao nhiêu lần cho bao nhiêu
+/// người" — cùng cách hoá đơn giữ `customerId` (docs/pii-retention-policy.md §3).
+///
+/// Không có cột trạng thái gửi: hệ thống không gửi được tin, nên một cột `SENT` chỉ là lời nói dối
+/// không có code nào đặt được thành `true`.
+model CampaignRecipient {
+  id         Int      @id @default(autoincrement())
+  campaignId Int
+  customerId Int
+  createdAt  DateTime @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, customerId])
+  @@index([customerId])
 }
 
 /// Loại chủ thể mà một dòng `AccessLog` nói tới — quyết định `subjectId` là id của bảng nào.
@@ -1858,6 +1927,9 @@ enum AuditAction {
   CUSTOMER_ANONYMIZED
   /// sửa ghi chú chăm sóc của hồ sơ khách — before/after chỉ ghi ĐỘ DÀI, không ghi nội dung
   CUSTOMER_NOTE_UPDATED
+  /// gửi một chiến dịch quảng cáo (F6): ghi phân khúc, tham số và SỐ người nhận — không ghi SĐT
+  /// của từng người vào nhật ký, vì nhật ký là chỗ PII không được nhân bản thêm lần nữa
+  CAMPAIGN_SENT
   /// bật 2FA bằng ứng dụng xác thực (NĐ 13/2023 Điều 26 — bảo vệ tài khoản quản trị)
   TWO_FACTOR_ENABLED
   /// tắt 2FA (phải nhập lại mật khẩu + một mã thứ hai) — tắt được 2FA là tắt luôn rào chắn
@@ -1907,6 +1979,8 @@ enum AuditEntityType {
   RESERVATION
   SUPPLIER
   PURCHASE_ORDER
+  /// một chiến dịch quảng cáo (F6) — đối tượng của nhật ký là chiến dịch, không phải từng khách
+  CAMPAIGN
 }
 
 model AuditLog {

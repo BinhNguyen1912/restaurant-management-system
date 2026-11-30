@@ -75,6 +75,14 @@ const StaffPolicy: RolePolicy = {
   // mình); ghi chú chăm sóc khách và báo cáo khách mới/quay lại là của ADMIN (không khai báo).
   // POST = đổi điểm thành giảm giá trên hoá đơn — quầy thu ngân làm thay khách, nên STAFF có.
   CUSTOMERS: ['GET', 'POST'],
+  /**
+   * Chiến dịch quảng cáo (F6): KHÔNG khai báo gì cho STAFF — fail closed, chỉ ADMIN.
+   *
+   * Gửi tin quảng cáo là dùng dữ liệu cá nhân cho mục đích khác với việc phục vụ khách, dựa trên
+   * đồng ý `MARKETING`, và không rút lại được. Đây là quyết định của người chịu trách nhiệm, không
+   * phải thao tác vận hành hằng ngày — khác với việc quầy ghi nhận đồng ý hộ khách (CUSTOMERS).
+   */
+  CAMPAIGNS: [],
   // Cấu hình thuế/phí của chi nhánh: STAFF chỉ ĐỌC (để FE hiện dòng VAT khi tạo đơn)
   BRANCHES: ['GET'],
   // chi doc: noi dung menu + danh muc role
