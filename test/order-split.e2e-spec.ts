@@ -39,6 +39,8 @@ describe('Tách hoá đơn (e2e)', () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
     app = moduleRef.createNestApplication()
+    // Như `main.ts` (dev): cần CORS để kiểm preflight của trình duyệt
+    app.enableCors({ origin: true, credentials: true })
     await app.init()
     prisma = app.get(PrismaService)
 
@@ -260,6 +262,14 @@ describe('Tách hoá đơn (e2e)', () => {
     expect(ledger.debit).toBe(billTotal)
     expect(ledger.credit).toBe(billTotal)
     expect(ledger.cash).toBe(billTotal)
+
+    // Thu xong phần cuối thì đơn đã PAID, nhưng kế hoạch vẫn phải tra được: đó là đường duy nhất
+    // để in lại phiếu của từng phần sau khi bàn đã trả tiền.
+    const settled = await api().get(`/order-splits/guest/${guest.id}`).set(auth()).expect(200)
+    expect(settled.body.split.status).toBe('COMPLETED')
+    expect(
+      settled.body.split.parts.filter((part: { status: string }) => part.status === 'PAID'),
+    ).toHaveLength(settled.body.split.partCount)
   })
 
   it('thu một phần hai lần: lần sau 409, không sinh thêm tiền và không sinh thêm bút toán', async () => {
@@ -300,6 +310,17 @@ describe('Tách hoá đơn (e2e)', () => {
 
     const res = await api().post(`/orders/pay-guest/${guest.id}`).set(auth()).send({ method: 'CASH' }).expect(400)
     expect(res.body.message).toBe('Error.OrderHasOpenSplit')
+  })
+
+  it('preflight CORS (OPTIONS) không bị đòi token — nếu không, trình duyệt chặn luôn request thật', async () => {
+    const res = await request(app.getHttpServer())
+      .options('/order-splits')
+      .set('Origin', 'http://localhost:3000')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'authorization,content-type')
+
+    expect([200, 204]).toContain(res.status)
+    expect(res.headers['access-control-allow-origin']).toBe('http://localhost:3000')
   })
 
   it('tách theo món: chọn một phần số lượng của một dòng, phần cuối nhận phần còn lại, Σ vẫn khớp', async () => {

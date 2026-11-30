@@ -251,12 +251,21 @@ export class OrderSplitRepo {
    * để bấm — đúng lỗi đã lọt qua e2e và chỉ lộ ra ở lượt bấm thật.
    */
   async findOpenByGuest(guestId: number, branchId?: number) {
-    const open = await this.prismaService.orderSplit.findFirst({
-      where: { guestId, status: 'OPEN', ...(branchId ? { branchId } : {}) },
-      select: { id: true },
+    // Lấy cả kế hoạch VỪA HOÀN TẤT (trong 24h): thu xong phần cuối là đơn chuyển PAID, nhưng thu
+    // ngân vẫn phải in được phiếu của từng phần. Chỉ trả kế hoạch mở hoặc vừa xong, không trả lịch
+    // sử xa — bàn mới của cùng khách phải bắt đầu từ trạng thái trắng.
+    const split = await this.prismaService.orderSplit.findFirst({
+      where: {
+        guestId,
+        status: { in: ['OPEN', 'COMPLETED'] },
+        createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+        ...(branchId ? { branchId } : {}),
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, status: true },
     })
-    if (!open) return null
-    return this.getById(open.id, branchId)
+    if (!split) return null
+    return this.getById(split.id, branchId)
   }
 
   /**
