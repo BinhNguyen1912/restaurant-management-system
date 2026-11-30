@@ -60,7 +60,14 @@ function makeRepo(fixtures: OrderFixture[]) {
   const createdPayments: { amount: Prisma.Decimal; orderId?: number }[] = []
 
   const tx = {
-    order: { updateMany: jest.fn(async () => ({ count: orders.length })) },
+    order: {
+      updateMany: jest.fn(async () => ({ count: orders.length })),
+      // đơn phải trỏ sang Payment của lần thu này (báo cáo ghép theo `Order.paymentId`)
+      update: jest.fn(async (args: { where: { id: number }; data: { paymentId: number } }) => ({
+        id: args.where.id,
+        ...args.data,
+      })),
+    },
     payment: {
       updateMany: jest.fn(async (args: { where: { id: { in: number[] } } }) => ({
         count: args.where.id.in.length,

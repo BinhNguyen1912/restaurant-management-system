@@ -121,7 +121,7 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     withGuest = false,
   }: {
     kind: 'SECURITY' | 'PREPAYMENT'
-    status?: 'DEPOSITED' | 'CANCELLED'
+    status?: 'DEPOSITED' | 'CANCELLED' | 'CONFIRMED'
     withGuest?: boolean
   }) => {
     const table = await makeTable()
@@ -351,6 +351,10 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     const fresh = await prisma.payment.findMany({ where: { orderId: seed.order.id, id: { not: seed.payment.id } } })
     expect(fresh).toHaveLength(1)
     expect(fresh[0].amount.toNumber()).toBe(DEPOSIT)
+    // đơn phải trỏ tới Payment của lần thu này: báo cáo doanh thu ghép đơn với bút toán theo
+    // `Order.paymentId`, lệch là mất chiết khấu của đơn trong báo cáo
+    const paidOrder = await prisma.order.findUniqueOrThrow({ where: { id: seed.order.id } })
+    expect(paidOrder.paymentId).toBe(fresh[0].id)
 
     const cashEntry = await prisma.ledgerEntry.findFirst({
       where: { refType: 'ORDER_PAID_CASH', lines: { some: { orderId: seed.order.id } } },
@@ -384,6 +388,51 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
 
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
     expect(payment.status).toBe('REFUNDED')
+  })
+
+  it('cọc về khi lượt đã được xác nhận: giữ nguyên cọc, không hoàn', async () => {
+    // lễ tân xác nhận trong lúc khách còn đang ở trang VNPay: lượt KHÔNG còn chờ cọc nhưng vẫn sống
+    const seed = await seedDeposit({ kind: 'SECURITY', status: 'CONFIRMED' })
+    expect((await liability(seed)).toNumber()).toBe(DEPOSIT)
+
+    await prisma.$transaction(async (tx) => {
+      await reservationPaymentHandler.handleSuccess({
+        orders: [seed.order],
+        vnpTxnRef: `e2e-live-${seed.reservation.id}`,
+        amount: DEPOSIT,
+        tx,
+      })
+    })
+
+    // không hoàn: bàn vẫn đang giữ cho khách, tiền cọc vẫn là tiền quán giữ hộ
+    expect(await entryOf('RESERVATION_DEPOSIT_REFUND', seed.reservation.id)).toBeNull()
+    expect((await liability(seed)).toNumber()).toBe(DEPOSIT)
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
+    expect(payment.status).toBe('SUCCESS')
+  })
+
+  it('gọi hoàn cọc hai lần: lần thứ hai không hoàn thêm, tiền hoàn không cộng dồn', async () => {
+    const seed = await seedDeposit({ kind: 'PREPAYMENT', status: 'CANCELLED' })
+
+    const first = await ledgerPosting.refundReservationDeposit({
+      reservationId: seed.reservation.id,
+      branchId: seed.table.branchId,
+      keySuffix: ':txn:e2e-dup',
+    })
+    const second = await ledgerPosting.refundReservationDeposit({
+      reservationId: seed.reservation.id,
+      branchId: seed.table.branchId,
+      keySuffix: ':txn:e2e-dup',
+    })
+
+    expect(first).not.toBeNull()
+    expect(second).toBeNull()
+    const entries = await prisma.ledgerEntry.findMany({
+      where: { refType: 'RESERVATION_DEPOSIT_REFUND', refId: seed.reservation.id },
+    })
+    expect(entries).toHaveLength(1)
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
+    expect(payment.refundedAmount.toNumber()).toBe(DEPOSIT)
   })
 
   it('bấm huỷ hai lần chỉ có một bút toán phạt cọc', async () => {

@@ -147,7 +147,18 @@ export class LedgerPostingService {
       },
       tx,
     )
-    if (amount.lessThanOrEqualTo(0)) return null
+    if (amount.lessThanOrEqualTo(0)) {
+      // Gọi lại sau khi đã tất toán (số dư cọc về 0) không có gì để ghi, nhưng vẫn trả về bút toán cũ
+      // để người gọi không phải phân biệt "đã tất toán rồi" với "lượt này không có cọc".
+      const ledgerClient = (tx ?? this.prismaService) as unknown as {
+        ledgerEntry: { findUnique: (args: any) => Promise<{ id: number } | null> }
+      }
+      const existing = await ledgerClient.ledgerEntry.findUnique({
+        where: { idempotencyKey: `deposit-settled:reservation:${input.reservationId}` },
+        select: { id: true },
+      })
+      return existing ? { id: existing.id, created: false } : null
+    }
 
     return this.postEntry(
       {
@@ -185,26 +196,41 @@ export class LedgerPostingService {
   ): Promise<Prisma.Decimal> {
     const wanted = computeDepositSettlementAmount(input.depositAmount, input.grandTotal)
     if (wanted.lessThanOrEqualTo(0)) return new Prisma.Decimal(0)
-    if (!(await this.hasReservationDepositReceipt(input.reservationId, tx))) return wanted
+    if (!(await this.hasReservationDepositHistory(input.reservationId, tx))) return wanted
     return Prisma.Decimal.min(
       wanted,
       await this.reservationDepositLiability({ reservationId: input.reservationId }, tx),
     )
   }
 
-  /** Lượt này đã có lần thu cọc nào vào sổ chưa (bút toán `RESERVATION_DEPOSIT` đã POSTED). */
-  private async hasReservationDepositReceipt(reservationId: number, tx?: Prisma.TransactionClient): Promise<boolean> {
+  /**
+   * Lượt này đã có **dấu vết nào** trên sổ cái chưa: một lần thu cọc, một lần tất toán, một lần phạt
+   * hoặc một lần hoàn.
+   *
+   * Đây là ranh giới của đường lùi trong `deductibleReservationDeposit`: chưa có dấu vết gì thì lượt
+   * thuộc dữ liệu trước sổ cái và `depositAmount` là nguồn duy nhất; đã có dấu vết thì sổ là nguồn sự
+   * thật, kể cả khi phạm vi đơn/payment không tìm ra dòng nhận cọc (đơn bị xoá, `Order.paymentId` bị
+   * trỏ đi chỗ khác). Bút toán phạt/hoàn mang `refId` = mã lượt nên luôn tìm được, không phụ thuộc
+   * phạm vi — nhờ vậy một lượt đã phạt cọc không thể rơi lại vào đường lùi rồi bị tất toán lần hai.
+   */
+  private async hasReservationDepositHistory(reservationId: number, tx?: Prisma.TransactionClient): Promise<boolean> {
     const { orderIds, paymentIds } = await this.depositScope(reservationId, tx)
-    const filters: Prisma.LedgerEntryWhereInput[] = []
-    if (paymentIds.length > 0) filters.push({ refId: { in: paymentIds } })
-    if (orderIds.length > 0) filters.push({ lines: { some: { orderId: { in: orderIds } } } })
-    if (filters.length === 0) return false
+    const filters: Prisma.LedgerEntryWhereInput[] = [
+      {
+        refType: { in: ['RESERVATION_DEPOSIT_FORFEIT', 'RESERVATION_DEPOSIT_REFUND', 'DEPOSIT_SETTLED'] },
+        refId: reservationId,
+      },
+    ]
+    if (paymentIds.length > 0) filters.push({ refType: 'RESERVATION_DEPOSIT', refId: { in: paymentIds } })
+    if (orderIds.length > 0) {
+      filters.push({ refType: 'RESERVATION_DEPOSIT', lines: { some: { orderId: { in: orderIds } } } })
+    }
 
     const client = (tx ?? this.prismaService) as unknown as {
       ledgerEntry: { findFirst: (args: any) => Promise<{ id: number } | null> }
     }
     const found = await client.ledgerEntry.findFirst({
-      where: { refType: 'RESERVATION_DEPOSIT', status: 'POSTED', OR: filters },
+      where: { status: 'POSTED', OR: filters },
       select: { id: true },
     })
     return found !== null
@@ -275,14 +301,23 @@ export class LedgerPostingService {
   ): Promise<{ orderIds: number[]; paymentIds: number[] }> {
     const client = (tx ?? this.prismaService) as unknown as {
       order: { findMany: (args: any) => Promise<{ id: number; paymentId: number }[]> }
+      payment: { findMany: (args: any) => Promise<{ id: number }[]> }
     }
     const orders = await client.order.findMany({
       where: { reservationId },
       select: { id: true, paymentId: true },
     })
+    const orderIds = orders.map((order) => order.id)
+    // Payment của lượt đọc từ chính các đơn (`Payment.orderId`), không chỉ từ `Order.paymentId`:
+    // `Order.paymentId` bị trỏ sang lần thu khác khi hoá đơn được thu bằng một Payment mới, còn bút
+    // toán nhận cọc thì vẫn gắn với payment cũ. Đọc theo `Order.paymentId` là mất dấu khoản cọc thật.
+    const payments =
+      orderIds.length > 0
+        ? await client.payment.findMany({ where: { orderId: { in: orderIds } }, select: { id: true } })
+        : []
     return {
-      orderIds: orders.map((order) => order.id),
-      paymentIds: Array.from(new Set(orders.map((order) => order.paymentId))),
+      orderIds,
+      paymentIds: Array.from(new Set([...payments.map((payment) => payment.id), ...orders.map((order) => order.paymentId)])),
     }
   }
 

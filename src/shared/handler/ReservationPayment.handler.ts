@@ -9,6 +9,7 @@ import { EmailService } from '../service/email.service'
 import { LedgerPostingService } from '../service/ledger-posting.service'
 import { TableStatus } from '../constants/table.constant'
 import {
+  isReservationClosed,
   releaseTableIfNoOtherHolder,
   reservationDepositableStatuses,
   reservationPaymentFailableStatuses,
@@ -57,19 +58,28 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
       const reservation: ReservationType = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } })
       if (written.count === 0) {
         /**
-         * Cọc về muộn, sau khi lượt đã đóng (huỷ / khách không tới / đã hoàn tất). Bút toán nhận cọc
-         * vừa ghi xong ở `vnpay.service` và KHÔNG bị rollback khi handler bỏ qua, nên nếu chỉ ghi log
-         * thì tiền của khách nằm lại quán mà không có gì trỏ tới (ticket #03).
+         * Không ghi được `DEPOSITED`: lượt không còn ở trạng thái chờ cọc. Hai trường hợp khác hẳn
+         * nhau và không được xử lý giống nhau.
          *
-         * Hoàn lại, không tự phạt: lượt đã có quyết định về tiền cọc từ trước, áp thêm một khoản phạt
-         * cho lần thanh toán đến sau là quyết định của người, không phải của một IPN đến muộn.
-         * Khoá idempotent theo payment để IPN gửi lại không sinh bút toán thứ hai.
+         * **Lượt còn sống** (đã xác nhận / đã vào bàn — lễ tân xác nhận trong lúc khách còn đang trả
+         * tiền): tiền cọc này là thật và lượt vẫn đang giữ bàn, nên bút toán nhận cọc ở `vnpay.service`
+         * đứng nguyên và chỉ ghi log. Hoàn ở đây là trả lại tiền của một lượt còn hiệu lực.
+         *
+         * **Lượt đã đóng** (huỷ / khách không tới / đã hoàn tất): khách vừa bị trừ tiền cho một lượt
+         * đã hết sống, bút toán nhận cọc đã ghi và không bị rollback, nên phải trả lại ngay — để
+         * nguyên là tiền của khách nằm lại quán mà không có gì trỏ tới (ticket #03). Không tự phạt:
+         * lượt đã có quyết định về tiền cọc từ trước, áp thêm hình phạt cho lần thanh toán đến sau là
+         * việc của người. Khoá idempotent theo `vnpTxnRef`: IPN gửi lại cùng giao dịch không sinh bút
+         * toán thứ hai, còn giao dịch khác thì có khoá khác.
          */
+        if (!isReservationClosed(reservation.status)) {
+          this.logger.warn(
+            `Reservation #${reservationId}: cọc VNPay (txn ${vnpTxnRef}) về khi lượt đang ở ${reservation.status} — giữ nguyên cọc, bàn vẫn đang giữ.`,
+          )
+          return
+        }
         this.logger.warn(
-          `Reservation #${reservationId}: cọc VNPay (txn ${vnpTxnRef}) về sau khi lượt đã ở ${reservation.status} — hoàn lại cho khách.`,
-        )
-        const paymentIds = Array.from(
-          new Set(orders.map((order) => order.paymentId).filter((id): id is number => typeof id === 'number')),
+          `Reservation #${reservationId}: cọc VNPay (txn ${vnpTxnRef}) về sau khi lượt đã ${reservation.status} — hoàn lại cho khách.`,
         )
         const { branchId } = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId }, select: { branchId: true } })
         await this.ledgerPosting.refundReservationDeposit(
@@ -77,7 +87,7 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
             reservationId,
             branchId,
             reason: `Hoàn cọc VNPay về muộn (txn ${vnpTxnRef}) vì lượt đã ${reservation.status}`,
-            keySuffix: `:payment:${paymentIds.join('-') || vnpTxnRef}`,
+            keySuffix: `:txn:${vnpTxnRef}`,
           },
           tx,
         )

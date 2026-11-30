@@ -357,6 +357,11 @@ export class OrdersRepo {
               },
             })
           : undefined
+        // Payment mới là lần thu này, nên đơn phải trỏ tới nó: báo cáo doanh thu ghép dữ liệu đơn với
+        // bút toán theo `Order.paymentId`, lệch một nhịp là mất chiết khấu của đơn trong báo cáo.
+        if (collected) {
+          await tx.order.update({ where: { id: order.id }, data: { paymentId: collected.id } })
+        }
         // But toan va khoa chong trung phai bam vao dung lan thu tien nay: coc da thu thi la Payment moi.
         const ledgerPaymentId = collected?.id ?? order.paymentId
 

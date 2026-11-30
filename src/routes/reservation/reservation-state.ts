@@ -142,6 +142,23 @@ export function canApplyDeposit(status: string): boolean {
   return reservationDepositableStatuses.includes(status as reservationStatusType)
 }
 
+/**
+ * Lượt đã **đóng**: huỷ, khách không tới, hoặc đã ăn xong và trả tiền.
+ *
+ * Chỉ những trạng thái này mới là "cọc về sau khi lượt hết sống". Đã xác nhận hoặc đã vào bàn mà
+ * không nhận được cọc chỉ là trạng thái chưa đi tiếp (lễ tân xác nhận trước khi IPN về) — cọc của
+ * lượt đó vẫn là tiền của quán đang giữ hộ, hoàn lại là trả nhầm.
+ */
+export const reservationClosedStatuses: reservationStatusType[] = [
+  reservationStatus.CANCELLED,
+  reservationStatus.NO_SHOW,
+  reservationStatus.COMPLETED,
+]
+
+export function isReservationClosed(status: string): boolean {
+  return reservationClosedStatuses.includes(status as reservationStatusType)
+}
+
 /** Lượt còn chờ cọc thì cọc hỏng mới được phép huỷ lượt; huỷ lượt người khác đã xác nhận là chuyện khác. */
 export const reservationPaymentFailableStatuses: reservationStatusType[] = [reservationStatus.PENDING]
 
