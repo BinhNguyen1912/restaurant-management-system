@@ -196,7 +196,21 @@ export class LedgerPostingService {
   ): Promise<Prisma.Decimal> {
     const wanted = computeDepositSettlementAmount(input.depositAmount, input.grandTotal)
     if (wanted.lessThanOrEqualTo(0)) return new Prisma.Decimal(0)
-    if (!(await this.hasReservationDepositHistory(input.reservationId, tx))) return wanted
+    /**
+     * Phạm vi rỗng nghĩa là sổ không nhìn thấy lượt này: không còn đơn nào trỏ về nó và cũng không
+     * còn payment nào của đơn (đơn bị xoá hẳn, hoặc bút toán cọc không gắn `orderId` lẫn payment
+     * của đơn). Lúc đó đường lùi theo `depositAmount` là đoán mò: cọc ấy có thể đã bị phạt hoặc đã
+     * tất toán từ trước, và trừ lại là ghi doanh thu hai lần cho cùng một khoản tiền. Không nhìn
+     * được sổ thì không trừ — thu đủ hoá đơn, không bịa một khoản cọc.
+     */
+    const scope = await this.depositScope(input.reservationId, tx)
+    if (scope.orderIds.length === 0 && scope.paymentIds.length === 0) {
+      this.logger.warn(
+        `Reservation #${input.reservationId}: không tìm được đơn/payment nào để đối chiếu cọc — không trừ cọc theo cột depositAmount.`,
+      )
+      return new Prisma.Decimal(0)
+    }
+    if (!(await this.hasReservationDepositHistory(input.reservationId, tx, scope))) return wanted
     return Prisma.Decimal.min(
       wanted,
       await this.reservationDepositLiability({ reservationId: input.reservationId }, tx),
@@ -213,8 +227,12 @@ export class LedgerPostingService {
    * trỏ đi chỗ khác). Bút toán phạt/hoàn mang `refId` = mã lượt nên luôn tìm được, không phụ thuộc
    * phạm vi — nhờ vậy một lượt đã phạt cọc không thể rơi lại vào đường lùi rồi bị tất toán lần hai.
    */
-  private async hasReservationDepositHistory(reservationId: number, tx?: Prisma.TransactionClient): Promise<boolean> {
-    const { orderIds, paymentIds } = await this.depositScope(reservationId, tx)
+  private async hasReservationDepositHistory(
+    reservationId: number,
+    tx?: Prisma.TransactionClient,
+    scope?: { orderIds: number[]; paymentIds: number[] },
+  ): Promise<boolean> {
+    const { orderIds, paymentIds } = scope ?? (await this.depositScope(reservationId, tx))
     const filters: Prisma.LedgerEntryWhereInput[] = [
       {
         refType: { in: ['RESERVATION_DEPOSIT_FORFEIT', 'RESERVATION_DEPOSIT_REFUND', 'DEPOSIT_SETTLED'] },

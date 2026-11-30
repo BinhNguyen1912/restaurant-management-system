@@ -1039,7 +1039,18 @@ describe('Finance (e2e)', () => {
     expect(entries).toBe(0)
   })
 
-  it('tất toán cọc: Nợ DEPOSIT_LIABILITY / Có REVENUE_FOOD, idempotent theo reservation', async () => {
+  /**
+   * Lượt đặt bàn có cọc ghi trên cột `depositAmount` mà **chưa** có bút toán nào — hình dạng dữ liệu
+   * trước sổ cái. Đơn của lượt phải có thật: tất toán cọc là chuyện của một hoá đơn, và phạm vi đọc
+   * sổ của lượt được suy ra từ đơn/payment của nó (`depositScope`).
+   */
+  const makeLegacyDepositReservation = async ({
+    depositAmount,
+    grandTotal,
+  }: {
+    depositAmount: number
+    grandTotal: number
+  }) => {
     const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
     const table = await takeTable(branch!.id)
     const admin = await prisma.user.findFirst({ where: { email: 'admin@order.com' } })
@@ -1051,14 +1062,45 @@ describe('Finance (e2e)', () => {
         customerPhone: '0900000000',
         guestCount: 2,
         reservationTime: new Date(Date.now() + 24 * 60 * 60 * 1000),
-        hasPreOrder: false,
+        hasPreOrder: true,
         tableNodeId: table!.id,
         branchId: branch!.id,
-        depositAmount: 500_000,
+        depositAmount,
         status: 'DEPOSITED',
       },
     })
     created.reservationIds.push(reservation.id)
+
+    const payment = await prisma.payment.create({
+      data: {
+        amount: depositAmount,
+        method: 'VNPAY',
+        status: 'SUCCESS',
+        paidAt: new Date(),
+        branchId: branch!.id,
+      },
+    })
+    created.paymentIds.push(payment.id)
+
+    const order = await prisma.order.create({
+      data: {
+        paymentId: payment.id,
+        status: 'PENDING',
+        branchId: branch!.id,
+        reservationId: reservation.id,
+        tableNodeId: table!.id,
+        userId: admin!.id,
+        grandTotal,
+        subtotal: grandTotal,
+      },
+    })
+    created.orderIds.push(order.id)
+
+    return { reservation, order, payment }
+  }
+
+  it('tất toán cọc: Nợ DEPOSIT_LIABILITY / Có REVENUE_FOOD, idempotent theo reservation', async () => {
+    const { reservation } = await makeLegacyDepositReservation({ depositAmount: 500_000, grandTotal: 2_000_000 })
 
     const posting = app.get(LedgerPostingService)
     const first = await posting.settleReservationDeposit({ reservationId: reservation.id, grandTotal: 2_000_000 })
@@ -1083,24 +1125,7 @@ describe('Finance (e2e)', () => {
   })
 
   it('tất toán cọc: hoá đơn nhỏ hơn cọc -> chỉ tất toán phần dùng được', async () => {
-    const branch = await prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: 'asc' } })
-    const table = await takeTable(branch!.id)
-    const admin = await prisma.user.findFirst({ where: { email: 'admin@order.com' } })
-    const reservation = await prisma.reservation.create({
-      data: {
-        userId: admin!.id,
-        customerName: 'e2e cọc nhỏ',
-        customerPhone: '0900000001',
-        guestCount: 1,
-        reservationTime: new Date(Date.now() + 24 * 60 * 60 * 1000),
-        hasPreOrder: false,
-        tableNodeId: table!.id,
-        branchId: branch!.id,
-        depositAmount: 500_000,
-        status: 'DEPOSITED',
-      },
-    })
-    created.reservationIds.push(reservation.id)
+    const { reservation } = await makeLegacyDepositReservation({ depositAmount: 500_000, grandTotal: 300_000 })
 
     const posting = app.get(LedgerPostingService)
     await posting.settleReservationDeposit({ reservationId: reservation.id, grandTotal: 300_000 })

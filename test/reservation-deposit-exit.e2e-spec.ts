@@ -573,4 +573,59 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     expect(payment.refundedAmount.toNumber()).toBe(DEPOSIT - 100_000)
     expect((await liability(seed)).toNumber()).toBe(0)
   })
+
+  it('cọc không gắn được vào đơn nào: không trừ theo cột depositAmount, thu đủ hoá đơn', async () => {
+    const table = await makeTable()
+    const reservation = await prisma.reservation.create({
+      data: {
+        userId: adminUserId,
+        customerName: 'Khách cọc lạc E2E',
+        customerPhone: '0900000001',
+        guestCount: 2,
+        reservationTime: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+        hasPreOrder: true,
+        status: 'DEPOSITED',
+        depositAmount: DEPOSIT,
+        depositPercent: 30,
+        depositKind: 'SECURITY',
+        tableNodeId: table.id,
+        branchId: table.branchId,
+      },
+    })
+    createdReservationIds.push(reservation.id)
+
+    // Bút toán nhận cọc có thật, nhưng chỉ gắn `paymentId`: đơn của lượt không còn (hoặc chưa từng
+    // có), nên phạm vi đọc sổ của lượt này rỗng.
+    const payment = await prisma.payment.create({
+      data: {
+        amount: DEPOSIT,
+        method: 'VNPAY',
+        status: 'SUCCESS',
+        paidAt: new Date(),
+        branchId: table.branchId,
+      },
+    })
+    createdPaymentIds.push(payment.id)
+    const entry = await ledgerPosting.postEntry({
+      branchId: table.branchId,
+      refType: 'RESERVATION_DEPOSIT',
+      refId: payment.id,
+      idempotencyKey: `e2e:deposit-detached:${payment.id}`,
+      memo: `Cọc VNPay reservation #${reservation.id} (không gắn đơn)`,
+      lines: [
+        { accountCode: 'VNPAY_CLEARING', direction: 'DEBIT', amount: DEPOSIT, paymentId: payment.id },
+        { accountCode: 'DEPOSIT_LIABILITY', direction: 'CREDIT', amount: DEPOSIT, paymentId: payment.id },
+      ],
+    })
+    createdEntryIds.push(entry.id)
+
+    // Không nhìn được sổ thì không được đoán theo cột: cọc này có thể đã bị phạt hoặc đã tất toán,
+    // trừ lại là ghi doanh thu hai lần cho cùng một khoản tiền.
+    const deductible = await ledgerPosting.deductibleReservationDeposit({
+      reservationId: reservation.id,
+      depositAmount: DEPOSIT,
+      grandTotal: 500_000,
+    })
+    expect(deductible.toNumber()).toBe(0)
+  })
 })
