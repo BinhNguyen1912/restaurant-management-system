@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
+import { topUpStockForOrders } from './helpers/stock'
 import { HashingService } from '../src/shared/service/hashing.service'
 import { removeBranches } from './helpers/remove-branches'
 
@@ -19,6 +20,7 @@ import { removeBranches } from './helpers/remove-branches'
 describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / hoàn tất / huỷ (e2e)', () => {
   let app: INestApplication
   let prisma: PrismaService
+  let stock: { restore: () => Promise<void> } | null = null
   let token: string
   let adminUserId: number
   const createdTableIds: number[] = []
@@ -35,12 +37,15 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
     app = moduleRef.createNestApplication()
     await app.init()
     prisma = app.get(PrismaService)
+    // lượt đặt có món trước và cọc đều đi qua trừ kho/ghi sổ: tự nạp tồn trước
+    stock = await topUpStockForOrders(app)
     const login = await api().post('/auth/login').send({ email: 'admin@order.com', password: '123456' })
     token = login.body.accessToken
     adminUserId = login.body.userId ?? (await prisma.user.findFirstOrThrow({ where: { email: 'admin@order.com' } })).id
   })
 
   afterAll(async () => {
+    await stock?.restore()
     if (createdReservationIds.length) {
       await prisma.reservation.deleteMany({ where: { id: { in: createdReservationIds } } })
     }

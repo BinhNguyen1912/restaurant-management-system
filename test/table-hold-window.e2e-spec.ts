@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
+import { topUpStockForOrders } from './helpers/stock'
 
 /**
  * Cờ `TableNode.status = RESERVED` không còn là cổng phục vụ tại chỗ (ticket #04).
@@ -18,6 +19,7 @@ import { PrismaService } from '../src/shared/service/prisma.service'
 describe('Bàn có lượt đặt: chỉ chặn phục vụ tại chỗ khi khung giờ đang chạy (e2e)', () => {
   let app: INestApplication
   let prisma: PrismaService
+  let stock: { restore: () => Promise<void> } | null = null
   let token: string
   let adminUserId: number
   let branchId: number
@@ -41,6 +43,8 @@ describe('Bàn có lượt đặt: chỉ chặn phục vụ tại chỗ khi khun
     app = moduleRef.createNestApplication()
     await app.init()
     prisma = app.get(PrismaService)
+    // suite này gọi món thật (trừ kho Redis): tự nạp tồn trước, đừng dựa vào suite chạy trước
+    stock = await topUpStockForOrders(app)
     const login = await api().post('/auth/login').send({ email: 'admin@order.com', password: '123456' })
     token = login.body.accessToken
     const admin = await prisma.user.findFirstOrThrow({ where: { email: 'admin@order.com' } })
@@ -75,6 +79,7 @@ describe('Bàn có lượt đặt: chỉ chặn phục vụ tại chỗ khi khun
   }
 
   afterAll(async () => {
+    await stock?.restore()
     const orders = await prisma.order.findMany({
       where: { tableNodeId: { in: createdTableIds } },
       select: { id: true, paymentId: true },

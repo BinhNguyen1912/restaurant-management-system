@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import request from 'supertest'
 import { AppModule } from '../src/app.module'
 import { PrismaService } from '../src/shared/service/prisma.service'
+import { topUpStockForOrders } from './helpers/stock'
 
 /**
  * Chống trùng giờ đặt bàn (ticket #02 / plan §F1 lát cắt 2).
@@ -14,6 +15,7 @@ import { PrismaService } from '../src/shared/service/prisma.service'
 describe('Chống trùng giờ đặt bàn (e2e)', () => {
   let app: INestApplication
   let prisma: PrismaService
+  let stock: { restore: () => Promise<void> } | null = null
   let token: string
   const createdTableIds: number[] = []
   const createdReservationIds: number[] = []
@@ -40,11 +42,14 @@ describe('Chống trùng giờ đặt bàn (e2e)', () => {
     app = moduleRef.createNestApplication()
     await app.init()
     prisma = app.get(PrismaService)
+    // đặt món trước có trừ kho Redis: tự nạp tồn trước, đừng dựa vào suite chạy trước
+    stock = await topUpStockForOrders(app)
     const login = await api().post('/auth/login').send({ email: 'admin@order.com', password: '123456' })
     token = login.body.accessToken
   })
 
   afterAll(async () => {
+    await stock?.restore()
     try {
       if (createdTableIds.length) {
         const reservations = await prisma.reservation.findMany({
