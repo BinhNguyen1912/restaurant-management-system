@@ -56,9 +56,12 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
         return
       }
 
-      await tx.tableNode.update({
+      // Cờ bàn chỉ đổi khi bàn đang TRỐNG — cùng luật với đường tạo lượt đặt bàn (ticket #02): bàn
+      // đang có khách thì cọc của lượt tối nay không được biến nó thành "đã đặt trước".
+      await tx.tableNode.updateMany({
         where: {
           id: tableNodeId,
+          status: TableStatus.AVAILABLE,
         },
         data: {
           status: TableStatus.RESERVED,

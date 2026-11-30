@@ -2,7 +2,7 @@ import { toMoneyNumbers } from '@/shared/service/money-serializer'
 import { computeDepositAmount, isAllowedDepositPercent } from '@/shared/service/deposit-policy'
 import { resolveBranchIdByTableNode } from '@/shared/service/branch.resolver'
 import { PrismaService } from '@/shared/service/prisma.service'
-import { BadRequestException, Injectable } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
 import {
   ReservationBaseQueryType,
   ReservationBodyType,
@@ -21,6 +21,11 @@ import { TableStatus } from '@/shared/constants/table.constant'
 import { Prisma, Reservation, ReservationStatus } from '@prisma/client'
 import { AuditLogService } from '@/shared/service/audit-log.service'
 import { releasesReservedTable, reservationAction, reservationActionType } from './reservation-state'
+import {
+  reservationOverlapRange,
+  reservationSlotHoldingStatuses,
+  reservationSlotWindow,
+} from './reservation-slot'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException } from './reservation.error'
 import { CustomerRepo } from '@/routes/customer/customer.repo'
@@ -142,21 +147,65 @@ export class ReservationRepo {
       throw error
     }
   }
+  /**
+   * Bàn có tồn tại và có dùng được không — chỉ những thứ KHÔNG phụ thuộc giờ.
+   *
+   * `RESERVED` và `OCCUPIED` không còn chặn ở đây: chúng nói "hiện tại" của cái bàn, còn một lượt
+   * đặt bàn nói về một khung giờ cụ thể. Bàn đang có khách trưa vẫn phải đặt được cho tối nay; việc
+   * giữ chỗ theo giờ là của `assertReservationSlotFree` (ticket #02).
+   */
   async ValidateTable(tableNodeId: number) {
     const table = await this.sharedTableNodeRepo.GetTableNodeById(tableNodeId)
     if (!table) {
       throw TableNodeNotFoundException
     }
-    if (table.status == 'RESERVED') {
-      throw new BadRequestException(`Bàn ${table.name} đã được đặt trước. Vui lòng chọn bàn khác`)
-    }
     if (table.status == 'HIDE' || table.status == 'OUT_OF_SERVICE') {
       throw new BadRequestException(`Bàn ${table.name} đã bị ẩn hoặc đang sửa chữa. Vui lòng chọn bàn khác`)
     }
-    if (table.status == 'OCCUPIED') {
-      throw new BadRequestException(`Bàn ${table.name} đang có khách. Vui lòng chọn bàn khác`)
-    }
     return table
+  }
+
+  /**
+   * Khoá dòng cái bàn cho tới hết transaction.
+   *
+   * Đây là chỗ thật sự chặn đua: đọc "trống" bằng một câu SELECT rồi INSERT là không đủ, vì hai
+   * transaction cùng đọc thấy trống rồi cùng ghi. Khoá dòng bàn bắt hai request cùng bàn xếp hàng,
+   * nên request thứ hai đọc thấy lượt của request thứ nhất; hai bàn khác nhau khoá hai dòng khác
+   * nhau nên không chờ nhau.
+   *
+   * Chọn cách này thay vì exclusion constraint của Postgres vì bảng đã có 83 cặp lượt chồng lấn
+   * lịch sử (dữ liệu dev thật): tạo constraint sẽ đòi xoá hoặc bịa lại giờ của những lượt đã xảy
+   * ra. Đổi lại, mọi đường tạo lượt đặt bàn phải đi qua đây — hiện chỉ có `createNewReservation`.
+   */
+  private async lockTableNode(tx: Prisma.TransactionClient, tableNodeId: number) {
+    await tx.$queryRaw`SELECT id FROM "TableNode" WHERE id = ${tableNodeId} FOR UPDATE`
+  }
+
+  /** Khung giờ này đã có lượt khác giữ bàn chưa. Chỉ gọi sau `lockTableNode`, trong cùng transaction. */
+  private async assertReservationSlotFree(
+    tx: Prisma.TransactionClient,
+    { tableNodeId, tableName, reservationTime }: { tableNodeId: number; tableName: string; reservationTime: Date },
+  ) {
+    const conflict = await tx.reservation.findFirst({
+      where: {
+        tableNodeId,
+        deletedAt: null,
+        status: { in: reservationSlotHoldingStatuses as ReservationStatus[] },
+        reservationTime: reservationOverlapRange(reservationTime),
+      },
+      orderBy: { reservationTime: 'asc' },
+      select: { reservationTime: true },
+    })
+    if (!conflict) return
+
+    const held = reservationSlotWindow(conflict.reservationTime)
+    throw new ConflictException({
+      message: 'Error.ReservationSlotTaken',
+      tableNodeId,
+      tableName,
+      conflictFrom: held.start.toISOString(),
+      conflictTo: held.end.toISOString(),
+    })
   }
 
   async createNewReservation({
@@ -184,7 +233,7 @@ export class ReservationRepo {
 
     try {
       let preOrderTotal = 0
-      await this.ValidateTable(tableNodeId)
+      const table = await this.ValidateTable(tableNodeId)
       if (hasPreOrder && preOrderItems.length > 0) {
         console.log('hasPreOrder', hasPreOrder)
 
@@ -202,6 +251,14 @@ export class ReservationRepo {
         const expectedDeposit = computeDepositAmount(calculation.totalSku, depositPercent!)
         preOrderTotal = calculation.totalSku
         const result = await this.prismaService.$transaction(async (tx) => {
+          // Khoá bàn TRƯỚC khi đọc lịch (ticket #02): hai request cùng bàn cùng giờ phải xếp hàng,
+          // người sau nhận 409 thay vì cả hai cùng ghi.
+          await this.lockTableNode(tx, tableNodeId)
+          await this.assertReservationSlotFree(tx, {
+            tableNodeId,
+            tableName: table.name,
+            reservationTime: new Date(reservationTime),
+          })
           // Reservation gan voi 1 ban cu the -> chi nhanh lay tu ban (ADR 0001 D4)
           const branchId = await resolveBranchIdByTableNode(tx as any, tableNodeId)
           // Hồ sơ khách tạo TRƯỚC lượt đặt bàn, trong cùng transaction: không có khách mồ côi và
@@ -277,18 +334,25 @@ export class ReservationRepo {
         })
         return result
       }
-      // Nhánh không đặt trước: hồ sơ khách gộp trước khi tạo lượt đặt bàn (không transaction vì
-      // luồng này vốn đã tách rời; hồ sơ thừa không mang số liệu, chỉ thừa một dòng trống).
-      const customerId = await this.resolveCustomerId(this.prismaService, {
-        phone: customerPhone,
-        name: customerName,
-        userId,
-        marketingConsent,
-      })
-      const [newReservation] = await Promise.all([
-        this.prismaService.reservation.create({
+      // Nhánh không đặt trước: cả lượt đặt bàn nằm trong MỘT transaction để giữ khoá bàn (ticket
+      // #02) — khoá chỉ nhả ở cuối transaction, nên request thứ hai đọc thấy lượt của request thứ
+      // nhất thay vì cùng đọc "trống".
+      return await this.prismaService.$transaction(async (tx) => {
+        await this.lockTableNode(tx, tableNodeId)
+        await this.assertReservationSlotFree(tx, {
+          tableNodeId,
+          tableName: table.name,
+          reservationTime: new Date(reservationTime),
+        })
+        const customerId = await this.resolveCustomerId(tx, {
+          phone: customerPhone,
+          name: customerName,
+          userId,
+          marketingConsent,
+        })
+        const newReservation = await tx.reservation.create({
           data: {
-            branchId: await resolveBranchIdByTableNode(this.prismaService, tableNodeId),
+            branchId: await resolveBranchIdByTableNode(tx as any, tableNodeId),
             customerPhone,
             customerName,
             customerId,
@@ -304,19 +368,15 @@ export class ReservationRepo {
             status: reservationStatus.PENDING,
             reservationTime: new Date(reservationTime),
           },
-        }),
-        await this.prismaService.tableNode.update({
-          where: {
-            id: tableNodeId,
-            deletedAt: null,
-          },
-          data: {
-            status: 'RESERVED',
-          },
-        }),
-      ])
-
-      return newReservation
+        })
+        // Cờ bàn chỉ đổi khi bàn đang TRỐNG: một lượt đặt cho khung giờ khác không được xoá dấu "đang
+        // có khách" khỏi bản đồ, nếu không phục vụ tại chỗ mất dấu bàn đang ngồi.
+        await tx.tableNode.updateMany({
+          where: { id: tableNodeId, deletedAt: null, status: TableStatus.AVAILABLE },
+          data: { status: TableStatus.RESERVED },
+        })
+        return newReservation
+      })
     } catch (error) {
       console.log('[ERROR.RESER-REPO]', error)
 
