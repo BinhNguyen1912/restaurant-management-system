@@ -505,6 +505,30 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     expect(entries).toHaveLength(1)
   })
 
+  it('hoàn cọc sau khi đã phạt: không ghi bút toán, và Payment không bị đánh dấu đã hoàn', async () => {
+    const seed = await seedDeposit({ kind: 'SECURITY' })
+    await act(seed.reservation.id, 'cancel').expect(201)
+
+    // Sổ đã hết nợ cọc nên không còn gì để hoàn. Điều tệ hơn việc ghi thừa là `Payment` bị đánh
+    // `REFUNDED` mà sổ không có bút toán nào: chứng từ và sổ nói hai chuyện khác nhau, và lần đối
+    // soát sau đi tìm một khoản tiền chưa từng rời quỹ.
+    const refund = await ledgerPosting.refundReservationDeposit({
+      reservationId: seed.reservation.id,
+      branchId: seed.table.branchId,
+      keySuffix: ':txn:after-forfeit',
+    })
+    expect(refund).toBeNull()
+
+    const refundEntries = await prisma.ledgerEntry.findMany({
+      where: { refType: 'RESERVATION_DEPOSIT_REFUND', refId: seed.reservation.id },
+    })
+    expect(refundEntries).toHaveLength(0)
+
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: seed.payment.id } })
+    expect(payment.status).toBe('SUCCESS')
+    expect(payment.refundedAmount.toNumber()).toBe(0)
+  })
+
   it('cọc đã tất toán một phần: hoàn đúng phần dư, Payment chỉ PARTIALLY_REFUNDED', async () => {
     const seed = await seedDeposit({ kind: 'PREPAYMENT' })
 

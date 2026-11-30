@@ -137,6 +137,11 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
        *
        * Chỉ huỷ khi lượt còn chờ cọc: cọc hỏng của một lượt lễ tân đã xác nhận không được phép
        * huỷ lượt đó sau lưng họ.
+       *
+       * Đường này ghi trạng thái thẳng, **không** đi qua `applyTransition`/`settleDepositOnExit`
+       * (ticket #03) là cố ý: cọc hỏng nghĩa là tiền chưa hề vào quỹ, không có bút toán nhận cọc
+       * nào để phạt hay hoàn. Đừng "sửa" chỗ này bằng cách nối vào xử lý cọc — sổ chỉ có dấu vết
+       * khi `handleSuccess` đã chạy, mà hai đường loại trừ nhau.
        */
       const cancelled = await tx.reservation.updateMany({
         where: { id: reservationId, status: { in: reservationPaymentFailableStatuses as ReservationStatus[] } },
