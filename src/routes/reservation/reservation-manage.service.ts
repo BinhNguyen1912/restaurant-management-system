@@ -57,7 +57,11 @@ export class ReservationManageService {
    *    không phải chép lại ma trận (chép rồi là lệch).
    */
   async list(query: StaffReservationQueryType, user: AccessTokenPayload) {
-    if (user.roleName === roleName.GUEST) throw ForbiddenAccessException
+    // Chỉ nhân viên: danh sách này là toàn bộ lượt của chi nhánh, kèm tên và số điện thoại khách.
+    // Chặn mỗi GUEST là hở — tài khoản khách (USER) sẽ đọc được lượt của người khác.
+    if (user.roleName !== roleName.ADMIN && user.roleName !== roleName.STAFF) {
+      throw ForbiddenAccessException
+    }
 
     const branchId = await resolveBranchScope(
       this.prismaService,

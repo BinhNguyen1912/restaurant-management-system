@@ -187,6 +187,32 @@ describe('Vòng đời đặt bàn: xác nhận / vào bàn / không tới / ho�
     expect(rows.every((row) => row.status === 'DEPOSITED')).toBe(true)
   })
 
+  it('danh sách lễ tân: tài khoản khách không đọc được lượt của chi nhánh (403)', async () => {
+    const hashing = app.get(HashingService)
+    const userRole = await prisma.role.findFirstOrThrow({ where: { name: 'USER' } })
+    const admin = await prisma.user.findUniqueOrThrow({ where: { id: adminUserId }, select: { branchId: true } })
+    const customer = await prisma.user.create({
+      data: {
+        email: `e2e.reservation.customer.${Date.now()}@order.com`,
+        password: await hashing.hashPassword('123456'),
+        name: 'Khách có tài khoản',
+        status: 'ACTIVE',
+        branchId: admin.branchId,
+        roleId: userRole.id,
+      },
+    })
+    createdUserIds.push(customer.id)
+    const login = await api().post('/auth/login').send({ email: customer.email, password: '123456' }).expect(201)
+
+    // Danh sách này là toàn bộ lượt của chi nhánh, kèm tên và số điện thoại khách: không phải của
+    // người dùng cuối. Chặn mỗi GUEST là hở.
+    await api()
+      .get('/reservation/listReservation')
+      .query({ ...tomorrowWindow(), limit: 100 })
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .expect(403)
+  })
+
   it('đi hết vòng đời: chờ → xác nhận → vào bàn → hoàn tất', async () => {
     const table = await makeTable()
     const reservation = await book(table.id)
