@@ -5,6 +5,7 @@ import {
   releasesReservedTable,
   reservationActionsFor,
 } from './reservation-state'
+import { reservationSlotHoldingStatuses } from './reservation-slot'
 
 /**
  * Ma trận vòng đời đặt bàn (ticket #01).
@@ -38,9 +39,9 @@ describe('ma trận chuyển trạng thái đặt bàn', () => {
   )
 
   it.each(
-    ALL_ACTIONS.flatMap((action) =>
-      ALL_STATUSES.map((from) => ({ action, from })),
-    ).filter((c) => !ALLOWED.some((row) => row.action === c.action && row.from.includes(c.from))),
+    ALL_ACTIONS.flatMap((action) => ALL_STATUSES.map((from) => ({ action, from }))).filter(
+      (c) => !ALLOWED.some((row) => row.action === c.action && row.from.includes(c.from)),
+    ),
   )('$from --$action-> bị từ chối', ({ action, from }) => {
     expect(nextReservationStatus(action as any, from as any)).toBeNull()
   })
@@ -70,14 +71,24 @@ describe('ma trận chuyển trạng thái đặt bàn', () => {
  * ghi khác nhau sẽ nhả bàn khác nhau, và có đường quên nhả ⇒ bàn chết vĩnh viễn.
  */
 describe('bàn được nhả khi lượt đi tới trạng thái kết thúc nào', () => {
-  it('chỉ nhả khi không còn khách ngồi', () => {
+  it('nhả khi lượt không còn giữ khung giờ: huỷ, không tới, đã ăn xong', () => {
     expect(releasesReservedTable('CANCELLED')).toBe(true)
     expect(releasesReservedTable('NO_SHOW')).toBe(true)
+    // Khác ticket #01: ăn xong cũng trả khung giờ lại cho quán (xem reservation-slot.ts), nên cờ
+    // bàn phải tắt theo — nếu không, bàn vừa phục vụ xong vẫn hiện "đã đặt trước" với mọi người.
+    expect(releasesReservedTable('COMPLETED')).toBe(true)
   })
 
-  it('không nhả khi khách đã vào bàn hoặc đã ăn xong (đóng bàn là việc của luồng bàn)', () => {
-    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED']) {
+  it('không nhả khi khách còn giữ khung giờ', () => {
+    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN']) {
       expect(releasesReservedTable(status)).toBe(false)
+    }
+  })
+
+  it('luật nhả bàn đúng bằng phần bù của luật giữ khung giờ', () => {
+    // Hai luật này từng viết riêng và đã lệch nhau (COMPLETED trả giờ mà không trả cờ bàn).
+    for (const status of ['PENDING', 'DEPOSITED', 'CONFIRMED', 'CHECKED_IN', 'CANCELLED', 'NO_SHOW', 'COMPLETED']) {
+      expect(releasesReservedTable(status)).toBe(!reservationSlotHoldingStatuses.includes(status as never))
     }
   })
 })

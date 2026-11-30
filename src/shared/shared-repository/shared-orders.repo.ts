@@ -425,9 +425,16 @@ export class SharedOrdersRepo {
   private async validateTableBeforeCreateOrder({
     tableNodeId,
     tx,
+    slotOwner,
   }: {
     tableNodeId: number
     tx: PrismaTransaction
+    /**
+     * Đơn đặt món trước của MỘT lượt đặt bàn: việc giữ bàn theo khung giờ đã do ma trận của
+     * `reservation` quyết định (ticket #02). Cờ `RESERVED` từ đó chỉ còn là tín hiệu trên bản đồ,
+     * nên chặn ở đây là chặn oan — bàn có lượt 21:00 vẫn phải nhận được đơn đặt trước của lượt đó.
+     */
+    slotOwner?: 'reservation'
   }): Promise<
     TableNodeType & {
       branchId: number
@@ -453,7 +460,7 @@ export class SharedOrdersRepo {
       throw new BadRequestException(`Bàn ${table.name || table.id} không khả dụng. Vui lòng chọn bàn khác!`)
     }
 
-    if (table.status === TableStatus.RESERVED) {
+    if (table.status === TableStatus.RESERVED && slotOwner !== 'reservation') {
       throw new BadRequestException(`Bàn ${table.name || table.id} đã được đặt trước. Vui lòng chọn bàn khác!`)
     }
 
@@ -921,6 +928,8 @@ export class SharedOrdersRepo {
       const table = await this.validateTableBeforeCreateOrder({
         tableNodeId,
         tx,
+        // đơn này là đơn đặt trước của chính lượt đặt bàn đang được tạo — xem `slotOwner`
+        slotOwner: 'reservation',
       })
 
       const skuPromises = await this.validateSku({

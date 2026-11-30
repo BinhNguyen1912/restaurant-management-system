@@ -58,15 +58,22 @@ export class ReservationPaymentHandler implements PostPaymentHandler {
 
       // Cờ bàn chỉ đổi khi bàn đang TRỐNG — cùng luật với đường tạo lượt đặt bàn (ticket #02): bàn
       // đang có khách thì cọc của lượt tối nay không được biến nó thành "đã đặt trước".
-      await tx.tableNode.updateMany({
-        where: {
-          id: tableNodeId,
-          status: TableStatus.AVAILABLE,
-        },
-        data: {
-          status: TableStatus.RESERVED,
-        },
-      })
+      //
+      // `if (tableNodeId)` không thừa: `tableNodeId` lấy từ `orders[0]` và có thể là `undefined`, mà
+      // Prisma bỏ hẳn một khoá `where` mang `undefined` — thiếu chốt này thì `updateMany` bật cờ
+      // RESERVED cho MỌI bàn đang trống.
+      if (tableNodeId) {
+        await tx.tableNode.updateMany({
+          where: {
+            id: tableNodeId,
+            deletedAt: null,
+            status: TableStatus.AVAILABLE,
+          },
+          data: {
+            status: TableStatus.RESERVED,
+          },
+        })
+      }
       await this.emailService.sendConfirmReservation(reservation, user.email)
     }
   }

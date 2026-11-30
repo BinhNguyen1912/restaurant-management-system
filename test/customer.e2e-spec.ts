@@ -560,16 +560,15 @@ describe('Customer (e2e)', () => {
         preOrderItems: [],
         marketingConsent: true,
       })
-    expect(res.status).toBe(201)
-
     try {
+      expect(res.status).toBe(201)
+
       const customer = await prisma.customer.findFirstOrThrow({ where: { phone }, select: { id: true } })
       const rows = await prisma.consentLog.findMany({ where: { customerId: customer.id } })
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({ purpose: 'MARKETING', granted: true })
     } finally {
-      const reservationId = res.body.data?.reservation?.id ?? res.body.data?.id
-      if (reservationId) await prisma.reservation.deleteMany({ where: { id: reservationId } })
+      // xoá theo bàn: lượt đặt bàn và bàn đều do test này tạo, không phải dò id trong response
       await prisma.reservation.deleteMany({ where: { tableNodeId: table.id } })
       await prisma.tableNode.deleteMany({ where: { id: table.id } })
       await prisma.customer.deleteMany({ where: { phone } })

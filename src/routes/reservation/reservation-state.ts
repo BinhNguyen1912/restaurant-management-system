@@ -1,4 +1,5 @@
 import { reservationStatus, reservationStatusType } from '@/shared/constants/reservation.constant'
+import { reservationSlotHoldingStatuses } from './reservation-slot'
 
 /**
  * Vòng đời một lượt đặt bàn — một chiều, không có đường tắt (ticket #01).
@@ -77,12 +78,13 @@ export function reservationActionsFor(status: string): reservationActionType[] {
 /**
  * Bàn giữ cho lượt này có được nhả về trống khi lượt đi tới `status` không.
  *
- * Quy tắc nằm ở đây chứ không nằm rải trong chỗ ghi trạng thái: có nhiều đường cùng đưa một lượt
- * tới `CANCELLED` (lễ tân huỷ, thanh toán cọc hỏng), và chỉ cần một đường quên nhả bàn là bàn
- * RESERVED vĩnh viễn, không ai đặt được nữa.
+ * Đúng bằng phần bù của "trạng thái còn giữ khung giờ" (`reservation-slot.ts`): không còn giữ giờ
+ * thì cái cờ bàn cũng không còn lý do bật. Trước đây luật này viết riêng và đã lệch ngay: lượt
+ * `COMPLETED` trả khung giờ lại cho quán nhưng cờ bàn vẫn bật, nên bàn vừa ăn xong không ai đặt được
+ * nữa. Viết lại thành phần bù để hai luật không thể lệch nhau lần nữa.
  */
 export function releasesReservedTable(status: string): boolean {
-  return status === reservationStatus.CANCELLED || status === reservationStatus.NO_SHOW
+  return !reservationSlotHoldingStatuses.includes(status as reservationStatusType)
 }
 
 /**
