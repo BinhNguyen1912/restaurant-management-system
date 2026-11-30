@@ -166,5 +166,6 @@ Giữ đúng sáu cổng đã dùng cho sáu đợt trước (`docs/prod-readine
 Postgres/Redis thật, `tsc --noEmit` (thêm `test:types` sau F0), `eslint "src/**/*.ts"`,
 `next build`, và **một lượt bấm trên trình duyệt thật** cho mọi thứ đụng tiền.
 
-Mỗi tính năng xong phải sửa lại `docs/capability-map.md`: bảng đó là thứ trả lời khách, để lệch là
-mất uy tín đúng chỗ nhạy nhất.
+Mỗi tính năng xong phải sửa lại **[`docs/capability-map.md`](./capability-map.md)**: bảng đó là thứ
+trả lời khách, để lệch là mất uy tín đúng chỗ nhạy nhất. Bảng đã dựng (vé #15) và là nguồn sự thật
+duy nhất về "hệ thống làm được gì" — plan này nói **vì sao làm**, bảng kia nói **đã có gì**.
