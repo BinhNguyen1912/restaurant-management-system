@@ -529,6 +529,27 @@ describe('Tiền cọc khi huỷ / không tới: phạt cọc và hoàn cọc (e
     expect(payment.refundedAmount.toNumber()).toBe(0)
   })
 
+  it('huỷ một lượt không đụng cọc của lượt khác', async () => {
+    // Phạm vi số dư cọc là một câu truy vấn `IN (...)`: sai một khoá là nó gom cọc của cả chi nhánh,
+    // và triệu chứng không phải "báo cáo lệch" mà là phạt/hoàn tiền của người khác.
+    const first = await seedDeposit({ kind: 'SECURITY' })
+    const second = await seedDeposit({ kind: 'SECURITY' })
+
+    await act(first.reservation.id, 'cancel').expect(201)
+
+    const forfeit = await entryOf('RESERVATION_DEPOSIT_FORFEIT', first.reservation.id)
+    expect(forfeit?.lines.find((line) => line.account.code === 'DEPOSIT_FORFEIT')?.amount.toNumber()).toBe(DEPOSIT)
+    expect((await liability(first)).toNumber()).toBe(0)
+
+    expect(await entryOf('RESERVATION_DEPOSIT_FORFEIT', second.reservation.id)).toBeNull()
+    expect(await entryOf('RESERVATION_DEPOSIT_REFUND', second.reservation.id)).toBeNull()
+    expect((await liability(second)).toNumber()).toBe(DEPOSIT)
+
+    const secondPayment = await prisma.payment.findUniqueOrThrow({ where: { id: second.payment.id } })
+    expect(secondPayment.status).toBe('SUCCESS')
+    expect(secondPayment.refundedAmount.toNumber()).toBe(0)
+  })
+
   it('cọc đã tất toán một phần: hoàn đúng phần dư, Payment chỉ PARTIALLY_REFUNDED', async () => {
     const seed = await seedDeposit({ kind: 'PREPAYMENT' })
 
