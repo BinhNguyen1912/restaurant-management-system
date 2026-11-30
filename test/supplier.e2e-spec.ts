@@ -168,6 +168,23 @@ describe('Danh mục nhà cung cấp (e2e)', () => {
     createdSupplierIds.splice(createdSupplierIds.indexOf(unused.id), 1)
   })
 
+  it('lọc theo isActive=true trả 200 và bỏ nhà cung cấp đã tắt (pipe ép "true" thành boolean)', async () => {
+    const suffix = unique()
+    const active = await makeSupplier(`NCC đang dùng ${suffix}`)
+    const inactive = await makeSupplier(`NCC đã tắt ${suffix}`)
+    await api().put(`/suppliers/${inactive.id}`).set(auth()).send({ isActive: false }).expect(200)
+
+    /**
+     * Ca này ghim một lỗi thật: `z.enum(['true','false'])` một mình trả 422 cho chính URL mà FE gửi
+     * (`?isActive=true`), nên hộp nhập hàng không có nhà cung cấp nào để chọn. Lượt bấm thật bắt
+     * được, e2e lúc đó không có ca này.
+     */
+    const list = await api().get('/suppliers?isActive=true').set(auth()).expect(200)
+    const ids = list.body.data.map((row: any) => row.id)
+    expect(ids).toContain(active.id)
+    expect(ids).not.toContain(inactive.id)
+  })
+
   it('backfill gom biến thể tên về một nhà cung cấp và chạy lại không tạo bản trùng, không mất phiếu', async () => {
     const suffix = unique()
     const ingredient = await makeIngredient(`Nguyên liệu backfill ${suffix}`)

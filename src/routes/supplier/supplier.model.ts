@@ -69,10 +69,15 @@ export const UpdateSupplierSchema = z
 
 export const SupplierQuerySchema = z.object({
   search: z.string().trim().optional(),
+  /**
+   * Nhận CẢ `?isActive=true` (chuỗi) và `true` (boolean): pipe validate của app ép chuỗi query thành
+   * JSON, nên `z.enum(['true','false'])` một mình sẽ trả 422 cho chính URL mà FE gửi (lượt bấm thật
+   * bắt được: hộp nhập hàng không có nhà cung cấp nào để chọn).
+   */
   isActive: z
-    .enum(['true', 'false'])
+    .union([z.boolean(), z.enum(['true', 'false'])])
     .optional()
-    .transform((value) => (value === undefined ? undefined : value === 'true')),
+    .transform((value) => (value === undefined ? undefined : typeof value === 'boolean' ? value : value === 'true')),
 })
 
 export const SupplierParamSchema = z.object({
