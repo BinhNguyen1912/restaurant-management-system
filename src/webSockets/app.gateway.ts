@@ -144,14 +144,39 @@ export class AppGateway implements OnGatewayConnection, OnGatewayDisconnect {
   // }
 
   @SubscribeMessage('join-room')
-  handleJoinRoom(@MessageBody() data: { roomId: string }, @ConnectedSocket() client: Socket) {
+  async handleJoinRoom(@MessageBody() data: { roomId: string }, @ConnectedSocket() client: Socket) {
     // Chỉ room nội bộ của quán; chặn room tuỳ ý do client tự đặt tên (trước đây join được mọi room).
     this.assertManager(client)
-    if (data.roomId !== ManagerRoom && !data.roomId.startsWith('branch:')) {
-      throw new WsException('Error.RoomNotAllowed')
+    if (data.roomId !== ManagerRoom) {
+      // Room chi nhánh: chỉ vào được room của CHÍNH chi nhánh mình. Trước đây chỉ kiểm tiền tố
+      // `branch:` nên STAFF chi nhánh A join `branch:<B>` là nhận món của bếp B theo thời gian thực
+      // — snapshot có lọc chi nhánh nhưng chuỗi sự kiện thì không.
+      const branchId = this.parseBranchRoom(data.roomId)
+      if (!branchId) throw new WsException('Error.RoomNotAllowed')
+      await this.assertBranchAccess(client, branchId)
     }
     client.join(data.roomId)
     client.emit('joined-room', data.roomId)
+  }
+
+  /** `branch:12` -> 12. Trả `null` cho mọi tên room khác (kể cả `branch:abc`). */
+  private parseBranchRoom(roomId: string): number | null {
+    const match = /^branch:(\d+)$/.exec(roomId ?? '')
+    return match ? Number(match[1]) : null
+  }
+
+  /**
+   * ADMIN đi được mọi chi nhánh (cấp tổng). Còn lại phải là chi nhánh của chính mình — không có
+   * chi nhánh thì không vào room chi nhánh nào, thay vì mặc định chi nhánh đầu tiên.
+   */
+  private async assertBranchAccess(client: Socket, branchId: number) {
+    if (client.data?.roleName === roleName.ADMIN) return
+
+    const userId = client.data?.userId
+    const user = userId
+      ? await this.prismaService.user.findUnique({ where: { id: userId }, select: { branchId: true } })
+      : null
+    if (!user?.branchId || user.branchId !== branchId) throw new WsException('Error.PermissionDenied')
   }
 
   @SubscribeMessage('send-message')

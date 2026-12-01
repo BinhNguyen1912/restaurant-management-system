@@ -173,9 +173,38 @@ export class TableNodeRepo {
       : this.prismaService.tableNode.delete({ where: { id: TableNodeId, deletedAt: null, ...scope } })
   }
 
-  deleteAllByArea({ areaId, branchId }: { areaId: number; branchId?: number }) {
-    return this.prismaService.tableNode.deleteMany({
+  /**
+   * Xoá mọi bàn của một khu — XOÁ MỀM.
+   *
+   * Trước đây là `deleteMany` (xoá cứng) nên đụng khoá ngoại: bàn đã có lượt đặt hoặc đã có phiên
+   * khách thì `Reservation_tableNodeId_fkey` / `Guest_tableNodeId_fkey` chặn lại và người dùng nhận
+   * 500. Nghiệp vụ chỉ cần bàn biến khỏi sơ đồ, nên đánh dấu `deletedAt` giống `delete` một bàn:
+   * không đụng khoá ngoại, và lịch sử (đơn, lượt đặt, phiên khách) vẫn trỏ đúng bàn cũ.
+   */
+  deleteAllByArea({
+    areaId,
+    branchId,
+    deletedById,
+  }: {
+    areaId: number
+    branchId?: number
+    deletedById?: number
+  }): Promise<{ count: number }> {
+    return this.prismaService.tableNode.updateMany({
       where: { areaId, deletedAt: null, ...(branchId ? { branchId } : {}) },
+      data: { deletedAt: new Date(), deletedById },
+    })
+  }
+
+  /** Bàn của khu đang có khách (đã mở hoặc đang OCCUPIED) — chặn trước khi xoá cả khu. */
+  countInUseByArea({ areaId, branchId }: { areaId: number; branchId?: number }): Promise<number> {
+    return this.prismaService.tableNode.count({
+      where: {
+        areaId,
+        deletedAt: null,
+        ...(branchId ? { branchId } : {}),
+        OR: [{ status: 'OCCUPIED' }, { openedAt: { not: null } }],
+      },
     })
   }
 
