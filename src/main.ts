@@ -83,4 +83,14 @@ async function warnIfPermissionsMissing(app: NestExpressApplication) {
     console.warn('Không kiểm tra được permission lúc khởi động:', error?.message ?? error)
   }
 }
-bootstrap()
+
+/**
+ * `bootstrap()` trần ⇒ lỗi khởi động thành **unhandled rejection** và Node 22 giết tiến trình, chỉ in
+ * stack thô của thư viện (`MaxRetriesPerRequestError`, `ECONNREFUSED`…) — người vận hành không biết
+ * hỏng ở đâu. Bắt lại, in một dòng rõ ràng, thoát với mã 1 để `restart` của compose thử lại thay vì
+ * để tiến trình chết trong im lặng.
+ */
+bootstrap().catch((error) => {
+  console.error('[bootstrap] Không khởi động được API:', error?.message ?? error)
+  process.exit(1)
+})

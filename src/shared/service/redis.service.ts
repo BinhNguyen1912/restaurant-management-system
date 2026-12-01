@@ -1,6 +1,6 @@
 // src/shared/redis.service.ts
 import envConfig from '@/shared/config'
-import { Injectable, OnModuleInit, OnModuleDestroy, BadRequestException } from '@nestjs/common'
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, BadRequestException } from '@nestjs/common'
 import Redis from 'ioredis'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -8,11 +8,47 @@ import { deduct_stock, revert_stock } from '@/shared/constants/lua.constant'
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RedisService.name)
   private redisClient: Redis
   public luaScripts = new Map<string, string>()
+  /** Đã log lần mất kết nối hiện tại chưa — ioredis bắn 'error' mỗi lần thử lại, log hết là ngập. */
+  private loggedDisconnect = false
 
+  /**
+   * Redis rớt một nhịp KHÔNG được làm chết API.
+   *
+   * Cấu hình mặc định (`maxRetriesPerRequest: 20`) reject mọi lệnh đang chờ bằng
+   * `MaxRetriesPerRequestError` ngay khi hết 20 lần thử. Không ai bắt ⇒ unhandled rejection ⇒ Node 22
+   * giết cả tiến trình — đúng lỗi đã gặp: API sập khi cổng Redis mất kết nối, in ra stack trần.
+   *
+   * - `maxRetriesPerRequest: null`: lệnh nằm trong hàng đợi chờ reconnect (retryStrategy không bỏ
+   *   cuộc) thay vì bị ném lỗi.
+   * - `commandTimeout`: nhưng không chờ vô hạn — 10s thì lệnh lỗi về đúng caller (request trả 5xx),
+   *   để một Redis treo cứng không giữ request của thu ngân mãi mãi.
+   * - `error` listener: ioredis phát 'error' ở mỗi lần thử lại; EventEmitter không có listener thì
+   *   ném lỗi ra ngoài và cũng giết tiến trình.
+   */
   constructor() {
-    this.redisClient = new Redis(envConfig.REDIS_URL)
+    this.redisClient = new Redis(envConfig.REDIS_URL, {
+      maxRetriesPerRequest: null,
+      commandTimeout: 10_000,
+      retryStrategy: (times) => Math.min(times * 200, 2_000),
+      connectionName: 'res-mana-api',
+    })
+    this.redisClient.on('error', (error) => {
+      if (this.loggedDisconnect) return
+      this.loggedDisconnect = true
+      this.logger.error(`Mất kết nối Redis (${this.maskedUrl()}): ${error.message} — đang tự thử lại`)
+    })
+    this.redisClient.on('ready', () => {
+      if (this.loggedDisconnect) this.logger.log('Đã kết nối lại Redis')
+      this.loggedDisconnect = false
+    })
+  }
+
+  /** URL Redis không kèm mật khẩu — log kết nối không được làm lộ `REDIS_URL`. */
+  private maskedUrl(): string {
+    return envConfig.REDIS_URL.replace(/:\/\/([^@/]*)@/, '://***@')
   }
 
   /**
@@ -45,7 +81,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy() {
-    this.redisClient.quit()
+    // Đang mất kết nối lúc tắt máy thì `quit()` reject — không còn gì để dọn, chỉ cần đóng socket.
+    this.redisClient.quit().catch(() => this.redisClient.disconnect())
   }
 
   async runLuaScript<T>(scriptContent: string, data: any): Promise<T> {

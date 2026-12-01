@@ -196,6 +196,15 @@ export class AppModule implements OnModuleInit, NestModule {
   }
 
   async onModuleInit() {
-    await this.cacheLoader.preloadAll()
+    try {
+      await this.cacheLoader.preloadAll()
+    } catch (error: any) {
+      /**
+       * Không nạp được tồn kho vào Redis thì **không chạy tiếp**: Redis mới là nguồn sự thật của tồn
+       * kho lúc đang bán, chạy với trạng thái không biết là bán hàng trừ tồn trên số bịa. Bọc lại để
+       * người vận hành đọc được hỏng ở đâu, thay vì `MaxRetriesPerRequestError` trần từ ioredis.
+       */
+      throw new Error(`Không nạp được tồn kho vào Redis lúc khởi động: ${error?.message ?? error}`)
+    }
   }
 }
