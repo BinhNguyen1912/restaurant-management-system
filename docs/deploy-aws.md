@@ -22,7 +22,7 @@
 | [8](#8-vào-máy-lần-đầu-và-cài-những-gì-cần-thiết) | SSM, Docker, Compose, swap | |
 | [9](#9-clone-hai-repo-và-tạo-network-chung) | Clone, network | |
 | [10](#10-điền-file-env-cho-hai-repo) | Env BE/FE từng biến | |
-| [11](#11-triển-khai-tay-lần-đầu) | Deploy tay có thứ tự | |
+| [11](#11-triển-khai-tay-lần-đầu--từng-repo-một) | Deploy tay **từng repo**: BE 5 bước, FE 4 bước, deploy lại về sau | Lần đầu và mỗi lần cập nhật |
 | [12](#12-kiểm-tra-ứng-dụng-thật-đừng-dừng-ở-health) | Kiểm tra nghiệp vụ thật | |
 | [13](#13-sao-lưu-postgresql-lên-s3) | Backup S3, cron, thử restore | Ngay sau khi chạy được |
 | [14](#14-cho-github-actions-quyền-vào-aws-bằng-oidc) | OIDC, role, biến repo | |
@@ -200,7 +200,7 @@ container, cổng, đường dẫn script. Nếu bạn cài một bản khác, c
 | `Dockerfile` (BE) | `HEALTHCHECK ... localhost:4000/health`, `EXPOSE 4000` | Script deploy chờ trạng thái `healthy`; không có healthcheck thì nó chờ mãi rồi báo lỗi |
 | `deploy/proxy/Caddyfile` | site `{$DOMAIN}` → `fe:3000`, site `api.{$DOMAIN}` → `be:4000` | Quyết định toàn bộ URL trong env và OAuth |
 | `docker-compose.yml` (FE) | service `fe`, `container_name: res-mana-fe`, `NEXT_PUBLIC_*` truyền bằng `build.args` | Đổi API phải build lại FE, không sửa env lúc chạy |
-| `package.json` (BE) | script `deploy:prepare:prod` | Bước migrate/seed ở mục 11 |
+| `package.json` (BE) | script `deploy:prepare:prod` | Bước migrate/seed ở mục 11.3.3 |
 
 Xác nhận nhanh trên máy bạn (nếu đã clone repo):
 
@@ -779,68 +779,108 @@ chạy. Hệ quả thực tế:
 
 ---
 
-## 11. Triển khai tay lần đầu
+## 11. Triển khai tay lần đầu — từng repo một
 
-**Vì sao làm tay trước khi tự động:** pipeline ở mục 16 dùng đúng những lệnh dưới đây. Nếu chạy tay chưa được, pipeline
+**Vì sao làm tay trước khi tự động:** pipeline ở mục 16 chạy đúng những lệnh dưới đây. Nếu chạy tay chưa được, pipeline
 cũng không chạy được, và bạn sẽ phải đọc log của cả GitHub Actions lẫn SSM để tìm lỗi ở một nơi lẽ ra chỉ cần một lệnh
 trên máy.
 
-Thứ tự dưới đây **không tuỳ ý**: Postgres/Redis phải lên trước (BE `depends_on` chúng với điều kiện `service_healthy`);
-migrate/seed phải xong trước khi BE phục vụ request; FE phải có trước khi bật Caddy (Caddy gọi `fe:3000`).
+**Hai repo là hai đơn vị triển khai độc lập.** Chúng gặp nhau ở đúng hai chỗ: Docker network `res-mana`, và file
+`Caddyfile` (nằm trong repo BE, thư mục `deploy/proxy`). Mọi lệnh `docker compose` đọc file trong **thư mục bạn đang
+đứng**, nên đứng sai repo là chạy nhầm compose — không có thông báo lỗi, chỉ có hành vi khó hiểu về sau.
 
-### 11.1. Kiểm tra cấu hình trước khi chạy
+### 11.1. Bản đồ: việc nào thuộc repo nào
+
+| Việc | Repo | Thư mục trên EC2 | File compose | Container sinh ra |
+|---|---|---|---|---|
+| Postgres, Redis, API | BE | `/opt/res-mana/restaurant-management-system` | `docker-compose.yml` | `res-mana-postgres`, `res-mana-redis`, `res-mana-be` |
+| Giao diện web | FE | `/opt/res-mana/restaurant-management-system-FE` | `docker-compose.yml` | `res-mana-fe` |
+| Caddy (80/443, TLS) | BE | `/opt/res-mana/restaurant-management-system` | `deploy/proxy/docker-compose.yml`, luôn thêm `-f` | `res-mana-proxy` |
+
+Thứ tự dưới đây **không tuỳ ý**, và mỗi dòng ghi rõ hỏng thì hỏng thế nào:
+
+1. **Postgres + Redis** (repo BE) — `be` khai `depends_on` hai service này với điều kiện `service_healthy`. Bật `be`
+   trước thì Compose đứng chờ, không báo lỗi rõ ràng.
+2. **Migration + seed** (repo BE) — API đọc DB ngay khi khởi động; bảng chưa có thì `P2021` và container restart liên tục.
+3. **Permission** (repo BE) — bảng quyền trống thì mọi route có guard trả 403, kể cả ADMIN. Không có triệu chứng nào ở
+   tầng hạ tầng, nên đây là bước dễ bị bỏ nhất.
+4. **Backend** (repo BE) — phải `healthy` thì Caddy mới có gì để chuyển tiếp.
+5. **Frontend** (repo FE) — Caddy gọi `fe:3000`; bật Caddy trước bước này thì 502.
+6. **Caddy** (repo BE) — chỉ sau khi DNS ở mục 7.3 đã đúng, vì nó xin chứng chỉ TLS cho domain bạn khai.
+
+Bước 1–4 ở đường ray A (backend), bước 5 ở đường ray B (frontend), bước 6 quay lại repo BE.
+
+### 11.2. Kiểm cú pháp cả ba file compose trước khi bật bất cứ thứ gì
 
 ```bash
 cd /opt/res-mana/restaurant-management-system
 docker compose --env-file .env.production config --quiet
+
+cd /opt/res-mana/restaurant-management-system-FE
+docker compose --env-file .env.production config --quiet
+
+cd /opt/res-mana/restaurant-management-system
+docker compose --env-file .env.production -f deploy/proxy/docker-compose.yml config --quiet
 ```
 
-Lệnh này **không** khởi động gì, chỉ đọc và kiểm tra cú pháp compose + env. Im lặng = hợp lệ.
+**Vì sao gộp cả ba vào một lượt:** lệnh `config --quiet` không khởi động gì, chỉ đọc compose + env và kiểm cú pháp. Kiểm
+hết ngay bây giờ để không phải phát hiện lỗi env ở mục 11.5, sau khi đã build xong hai image mất 10–20 phút.
 
-**Vì sao luôn có `--env-file .env.production`:** mặc định Compose đọc file tên `.env` (không có trong repo). Thiếu cờ này,
-`${POSTGRES_PASSWORD}` được thay bằng chuỗi rỗng, Postgres khởi động với mật khẩu rỗng và bạn nhận một chuỗi lỗi khó hiểu
-ở bước sau. **Mọi lệnh compose trong tài liệu này đều phải có cờ đó.**
+**Vì sao luôn có `--env-file .env.production`:** mặc định Compose đọc file tên `.env` (không có trong repo). Thiếu cờ
+này, `${POSTGRES_PASSWORD}` được thay bằng chuỗi rỗng, Postgres khởi động với mật khẩu rỗng và bạn nhận một chuỗi lỗi khó
+hiểu ở bước sau. **Mọi lệnh compose trong tài liệu này đều phải có cờ đó.**
 
-**Đúng phải thấy:** không in gì. Nếu in `error while interpolating services.be.environment.DATABASE_URL: required variable
-POSTGRES_PASSWORD is missing` → env chưa điền hoặc sai tên file.
+**Đúng phải thấy:** cả ba lệnh không in gì.
 
-### 11.2. Bật Postgres và Redis
+**Sai thì sao:** `error while interpolating services.be.environment.DATABASE_URL: required variable POSTGRES_PASSWORD is
+missing` → env chưa điền (mục 10.1), hoặc bạn đứng sai thư mục nên compose đang đọc file của repo kia.
+
+### 11.3. Đường ray A — deploy backend, 5 bước
+
+Từ đầu 11.3 đến hết 11.3.5, **chỉ đứng trong thư mục repo BE**. Mỗi khối lệnh dưới đây bắt đầu bằng `cd` để bạn không
+phải nhớ mình đang ở đâu.
+
+#### 11.3.1. Bật Postgres và Redis
 
 ```bash
+cd /opt/res-mana/restaurant-management-system
 docker compose --env-file .env.production up -d postgres redis
 docker compose --env-file .env.production ps
 ```
 
-**Đúng phải thấy:** `ps` có `res-mana-postgres` và `res-mana-redis`, cả hai cột **STATUS** ghi `Up ... (healthy)`.
-Mất 10–30 giây để chuyển từ `(health: starting)` sang `(healthy)`.
+**Đúng phải thấy:** `ps` có `res-mana-postgres` và `res-mana-redis`, cột **STATUS** ghi `Up ... (healthy)`. Mất 10–30
+giây để chuyển từ `(health: starting)` sang `(healthy)`.
 
 **Sai thì sao:**
 
 - `(unhealthy)` ở postgres → `docker compose --env-file .env.production logs postgres --tail=50`. Hay gặp nhất là
   `POSTGRES_PASSWORD` rỗng, hoặc volume `pgdata` được tạo từ trước với mật khẩu khác. Trường hợp thứ hai: Postgres chỉ
   áp mật khẩu ở **lần khởi tạo volume đầu tiên**; đổi mật khẩu trong env sau đó không có tác dụng.
-- `(unhealthy)` ở redis → xem `docker compose logs redis`; thường là port/volume hoặc image không tải được.
+- `(unhealthy)` ở redis → `docker compose --env-file .env.production logs redis --tail=50`; thường là image không tải
+  được, hoặc volume `redisdata` cũ khoá cổng.
 
-### 11.3. Build image BE
+#### 11.3.2. Build image `be`
 
 ```bash
+cd /opt/res-mana/restaurant-management-system
 docker compose --env-file .env.production build be
 ```
 
-**Vì sao build riêng trước khi up:** bước này là chỗ dễ bị kill vì thiếu RAM nhất (`nest build` + Prisma generate).
-Tách ra để log lỗi hiện ngay tại đây thay vì lẫn trong lần khởi động container.
+**Vì sao build riêng trước khi up:** đây là chỗ dễ bị kill vì thiếu RAM nhất (`nest build` + Prisma generate). Tách ra
+để log lỗi hiện ngay tại đây thay vì lẫn trong lần khởi động container.
 
 Mất khoảng **3–8 phút** trên t3.small. Đừng Ctrl+C giữa đường, kể cả khi có vẻ đứng ở `npm ci`.
 
-**Đúng phải thấy:** dòng cuối `naming to docker.io/library/res-mana-be:latest` hoặc `Built`. Kiểm tra image đã có bằng
+**Đúng phải thấy:** dòng cuối `naming to docker.io/library/res-mana-be:latest` hoặc `Built`. Kiểm image đã có bằng
 `docker images res-mana-be`.
 
-**Sai thì sao:** `Killed` hoặc `exit code 137` → hết RAM. Kiểm tra `free -h` (swap 4 GiB phải có ở mục 8.5) và
-`df -h /` (phải còn vài GiB). Chạy lại sau khi có swap.
+**Sai thì sao:** `Killed` hoặc `exit code 137` → hết RAM. Kiểm tra `free -h` (swap 4 GiB phải có ở mục 8.5) và `df -h /`
+(phải còn vài GiB). Chạy lại sau khi có swap.
 
-### 11.4. Chạy migration và seed
+#### 11.3.3. Migration và seed
 
 ```bash
+cd /opt/res-mana/restaurant-management-system
 docker compose --env-file .env.production run --rm be npm run deploy:prepare:prod
 ```
 
@@ -852,31 +892,67 @@ docker compose --env-file .env.production run --rm be npm run deploy:prepare:pro
    báo cáo tính lại từ nó).
 3. `node dist/scripts/ScriptOfSystem/index.js` — tạo role và tài khoản admin theo `Admin_email`/`Admin_password`.
 
-Nó **không** chạy `create-permissions` — cố ý, xem mục 15.3.
+Nó **không** chạy `create-permissions` — cố ý, vì script đó ghi đè bảng quyền (xem 11.3.4 và mục 15.4).
 
 **Đúng phải thấy:** log Prisma `Applying migration ...`, rồi vài dòng seed, kết thúc không có `Error`. Container tự xoá
 (`--rm`).
 
+Mẹo kiểm nhanh ngoài log — chứng minh migration đã vào DB thật:
+
+```bash
+docker exec res-mana-postgres psql -U postgres -d ecommerce -c 'select count(*) from "_prisma_migrations";'
+```
+
 **Sai thì sao:**
 
-- `Can't reach database server` → postgres chưa `healthy`. Quay lại 11.2.
+- `Can't reach database server` → postgres chưa `healthy`. Quay lại 11.3.1.
 - `P1000: Authentication failed` → mật khẩu trong `DATABASE_URL` không khớp với Postgres. Nếu volume `pgdata` đã tạo từ
   trước với mật khẩu khác, phải dùng đúng mật khẩu cũ hoặc tạo lại volume (tạo lại = **mất dữ liệu**, chỉ làm khi DB còn
   trống).
-- `P3009: migrate found failed migrations` → có lần chạy migration hỏng trước đó. Đọc hướng dẫn trong thông báo, và
-  xem trạng thái bằng `docker compose --env-file .env.production run --rm be npx prisma migrate status`.
+- `P3009: migrate found failed migrations` → có lần chạy migration hỏng trước đó. Đọc hướng dẫn trong thông báo, và xem
+  trạng thái bằng `docker compose --env-file .env.production run --rm be npx prisma migrate status`.
 
-**DỪNG.** Seed lỗi thì đừng bật BE. API sẽ khởi động, đọc DB rỗng và chết ở chỗ khác với thông báo khó hiểu hơn nhiều.
+**DỪNG.** Seed lỗi thì đừng bật API. Nó sẽ khởi động, đọc DB rỗng và chết ở chỗ khác với thông báo khó hiểu hơn nhiều.
 
-### 11.5. Bật backend
+#### 11.3.4. Cấp permission lần đầu
 
 ```bash
+cd /opt/res-mana/restaurant-management-system
+docker compose --env-file .env.production run --rm be \
+  node dist/scripts/ScriptOfSystem/create-permissions.js
+```
+
+**Vì sao bước này bắt buộc ở lần deploy đầu:** bảng quyền khởi đầu **trống**. Guard đọc quyền theo route và theo role;
+không tìm thấy dòng nào thì từ chối — chính sách là fail closed. Kết quả: bạn đăng nhập được bằng tài khoản admin vừa
+seed, rồi mọi màn hình trả 403, không kèm dấu hiệu nào ở tầng hạ tầng (`ps` vẫn `healthy`, `/health` vẫn xanh).
+
+**Vì sao chạy ở đây, trước 11.3.5:** script ghi bảng quyền, còn API giữ bộ quyền trong cache tiến trình. Chạy trước khi
+API khởi động thì không phải restart. Nếu bạn chạy nó **sau** khi API đang chạy, phải
+`docker compose --env-file .env.production restart be` thì thay đổi mới có hiệu lực (đây chính là lý do mục 15.4 luôn có
+lệnh restart).
+
+**Đường dẫn `dist/...` không phải `npm run create-permissions`:** script npm đó dùng `ts-node`, mà image production cài
+`npm ci --omit=dev` — không có `ts-node`.
+
+**Đúng phải thấy:** log liệt kê các permission được tạo, kết thúc không có `Error`.
+
+**Sai thì sao:** `Can't reach database server` → chưa xong 11.3.3. Script này cũng cần Redis (nó xoá cache sau khi ghi):
+`ECONNREFUSED redis:6379` → Redis chưa lên.
+
+**Cảnh báo:** chạy lại lệnh này sẽ **ghi đè** mọi chỉnh tay bạn đã làm trên bảng quyền trong UI. Trên production, chụp
+lại bảng quyền (hoặc dump DB) trước khi chạy.
+
+#### 11.3.5. Bật backend và kiểm health
+
+```bash
+cd /opt/res-mana/restaurant-management-system
 docker compose --env-file .env.production up -d be
 docker compose --env-file .env.production ps
 ```
 
 **Đúng phải thấy:** `res-mana-be` ở trạng thái `Up ... (healthy)`. Trạng thái này do `HEALTHCHECK` trong `Dockerfile`
-gọi `curl localhost:4000/health` mỗi 30 giây; có `start-period` 20 giây nên đừng lo nếu 20 giây đầu còn `health: starting`.
+gọi `curl localhost:4000/health` mỗi 30 giây; có `start-period` 20 giây nên đừng lo nếu 20 giây đầu còn
+`health: starting`.
 
 Kiểm tra không cần Caddy (gọi thẳng trong máy):
 
@@ -884,29 +960,79 @@ Kiểm tra không cần Caddy (gọi thẳng trong máy):
 docker exec res-mana-be curl -fsS http://localhost:4000/health && echo
 ```
 
-**Sai thì sao:** `(unhealthy)` hoặc `Restarting` → `docker compose --env-file .env.production logs be --tail=100`.
-Ba nguyên nhân hay gặp, theo thứ tự:
+**Sai thì sao:** `(unhealthy)` hoặc `Restarting` → `docker compose --env-file .env.production logs be --tail=100`. Ba
+nguyên nhân hay gặp, theo thứ tự:
 
-1. `P2021` (bảng không tồn tại) → chưa chạy 11.4.
-2. `ECONNREFUSED redis:6379` → redis chưa lên.
+1. `P2021` (bảng không tồn tại) → chưa chạy 11.3.3.
+2. `ECONNREFUSED redis:6379` → Redis chưa lên, hoặc bị đẩy ra khỏi network (mục 19.2).
 3. Thiếu biến môi trường bắt buộc → log ghi rõ tên biến.
 
-### 11.6. Build và bật frontend
+Hết 11.3 là backend xong: `curl` được `/health` trong máy, DB có bảng, có admin, có quyền.
+
+### 11.4. Đường ray B — deploy frontend, 4 bước
+
+Từ đây đến hết 11.4, **đứng trong thư mục repo FE**. Đây là repo khác, compose khác, image khác — sai thư mục là sai
+compose.
+
+#### 11.4.1. Đứng đúng thư mục và kiểm env
 
 ```bash
 cd /opt/res-mana/restaurant-management-system-FE
+pwd
 docker compose --env-file .env.production config --quiet
+```
+
+**Đúng phải thấy:** `pwd` in `/opt/res-mana/restaurant-management-system-FE`, lệnh thứ hai không in gì.
+
+**Vì sao kiểm lại dù đã làm ở 11.2:** bạn vừa đi qua 5 bước của repo BE; `cd` là thứ dễ quên nhất trong cả tài liệu.
+`pwd` là một dòng, rẻ hơn nhiều so với việc build nhầm image `be`.
+
+#### 11.4.2. Build image `fe`
+
+```bash
+cd /opt/res-mana/restaurant-management-system-FE
 docker compose --env-file .env.production build fe
+```
+
+**Vì sao FE phải build lại khi đổi biến, còn BE thì không:** biến `NEXT_PUBLIC_*` của Next.js được **nhúng vào bundle
+lúc build**, không đọc lúc chạy. Đổi `NEXT_PUBLIC_API_URL` rồi chỉ `up -d fe` là bundle cũ vẫn nằm trong image, và trình
+duyệt vẫn gọi địa chỉ cũ. Biến của BE thì đọc lúc chạy, nên chỉ cần recreate container.
+
+Mất khoảng **3–10 phút**, lâu hơn BE một chút.
+
+**Đúng phải thấy:** `naming to docker.io/library/res-mana-fe:latest` hoặc `Built`.
+
+**Sai thì sao:** `next build` báo lỗi TypeScript → lỗi code, không phải lỗi hạ tầng; CI ở GitHub cũng sẽ đỏ như vậy và
+không có cách nào sửa trên EC2.
+
+#### 11.4.3. Bật frontend
+
+```bash
+cd /opt/res-mana/restaurant-management-system-FE
 docker compose --env-file .env.production up -d fe
 docker compose --env-file .env.production ps
 ```
 
-**Đúng phải thấy:** `res-mana-fe` → `Up ... (healthy)`. Build FE lâu hơn BE một chút (3–10 phút).
+**Đúng phải thấy:** `res-mana-fe` → `Up ... (healthy)`.
 
-**Sai thì sao:** build hỏng vì `next build` báo lỗi TypeScript → đây là lỗi code, không phải lỗi hạ tầng; CI ở GitHub cũng
-sẽ đỏ như vậy.
+**Sai thì sao:** `Restarting` → `docker compose --env-file .env.production logs fe --tail=100`. Hạ tầng hay gặp nhất là
+thiếu network `res-mana` (mục 9.2) — container lên nhưng không ai gọi tới được.
 
-### 11.7. Bật Caddy
+#### 11.4.4. Kiểm tra trong máy, chưa cần Caddy
+
+FE **không publish cổng ra host** (cố ý: chỉ proxy được gọi tới). Nên kiểm tra bằng cách gọi từ bên trong container:
+
+```bash
+docker inspect res-mana-fe --format '{{.State.Health.Status}}'
+docker exec res-mana-fe node -e "fetch('http://127.0.0.1:3000/').then(r=>console.log(r.status))"
+```
+
+**Đúng phải thấy:** `healthy`, rồi `200`. Dòng thứ hai dùng đúng lệnh mà `HEALTHCHECK` của image dùng, nên hai kết quả
+phải khớp nhau.
+
+Hết 11.4 là cả hai repo đã chạy, nhưng chưa ai từ Internet vào được: cổng 80/443 chưa có gì lắng nghe.
+
+### 11.5. Bật Caddy — quay lại repo BE
 
 Chỉ làm sau khi DNS ở mục 7.3 đã đúng.
 
@@ -948,6 +1074,98 @@ curl -I https://example.com/
 | `502 Bad Gateway` | Caddy chạy nhưng `fe`/`be` không có trong network | `docker inspect res-mana-fe --format '{{json .NetworkSettings.Networks}}'` |
 | Trang mặc định của Caddy | Biến `DOMAIN` rỗng | `docker exec res-mana-proxy env \| grep DOMAIN` |
 | `curl` treo | Security group thiếu 443, hoặc máy đang chặn outbound | `curl -I http://example.com` thử cổng 80 |
+
+### 11.6. Cập nhật về sau: chọn đúng repo trước khi chạy lệnh
+
+Đây là phần bạn sẽ dùng nhiều nhất, và cũng là phần dễ sai nhất: sửa một dòng ở FE rồi chạy lệnh trong repo BE thì
+không có gì hỏng, chỉ là bản sửa không lên.
+
+| Bạn vừa sửa | Repo phải deploy | Build lại image? | Chạy migration? |
+|---|---|---|---|
+| Service/route/guard của BE | BE | có | không |
+| `prisma/schema.prisma` + thư mục migration mới | BE | có | **có**, trước khi bật API |
+| Trang/component/i18n của FE | FE | có | không |
+| `.env.production` của BE | BE | không, chỉ recreate | không |
+| `NEXT_PUBLIC_*` trong `.env.production` của FE | FE | **có** — giá trị nhúng lúc build | không |
+| `Caddyfile` hoặc `deploy/proxy/docker-compose.yml` | BE, kèm `-f deploy/proxy/...` | không, chỉ recreate proxy | không |
+| Thư viện mới trong `package.json` | repo tương ứng | có | không |
+
+#### 11.6.1. Deploy lại backend, không qua CI
+
+```bash
+cd /opt/res-mana/restaurant-management-system
+git pull --ff-only
+docker compose --env-file .env.production build be
+./deploy/backup/backup-postgres.sh                 # bỏ qua nếu lần này không có migration
+docker compose --env-file .env.production run --rm be npm run deploy:prepare:prod
+docker compose --env-file .env.production up -d be
+docker compose --env-file .env.production ps
+```
+
+**Vì sao build trước khi dừng:** container `be` cũ vẫn phục vụ trong suốt thời gian build. Chỉ khi `up -d be` thì
+container mới được tạo và cái cũ bị thay — thời gian gián đoạn còn vài giây, không phải 5 phút.
+
+**Vì sao backup đứng trước migration:** migration là thao tác không lùi được bằng `git revert`. Có bản dump thì lùi được
+bằng restore (mục 20.2). Không có migration mới thì bỏ qua bước này.
+
+**Vì sao không chạy `docker compose up -d` trần:** lệnh đó recreate **mọi** service trong file, kể cả Postgres và Redis.
+Chúng sẽ xuống và lên lại (dữ liệu vẫn còn trong volume, nhưng API mất kết nối vài giây). Chỉ định tên service.
+
+#### 11.6.2. Deploy lại frontend, không qua CI
+
+```bash
+cd /opt/res-mana/restaurant-management-system-FE
+git pull --ff-only
+docker compose --env-file .env.production build fe
+docker compose --env-file .env.production up -d fe
+docker compose --env-file .env.production ps
+```
+
+Sửa xong trên trình duyệt mà vẫn thấy giao diện cũ: `Ctrl+Shift+R` trước, rồi mới kết luận là deploy hỏng. Next.js phục
+vụ asset có hash trong tên, nhưng tab đang mở vẫn giữ bundle cũ.
+
+#### 11.6.3. Deploy đúng một commit cụ thể (khi cần lùi bản)
+
+```bash
+cd /opt/res-mana/restaurant-management-system        # hoặc thư mục repo FE
+git fetch origin
+git checkout --detach <sha-40-ký-tự>
+docker compose --env-file .env.production build <be|fe>
+docker compose --env-file .env.production up -d <be|fe>
+```
+
+Quay lại bản mới nhất:
+
+```bash
+git checkout main
+git pull --ff-only
+```
+
+`--detach` để bạn không tạo nhánh mới chỉ vì một lần lùi bản. Sau khi `checkout main`, chạy lại đúng hai lệnh build/up ở
+trên thì mới thật sự quay về bản mới — `checkout` một mình chỉ đổi mã nguồn trên đĩa, image đang chạy vẫn là bản cũ.
+
+### 11.7. Năm câu kiểm tra sau mỗi lần deploy
+
+Chạy đủ năm dòng, đừng dừng ở dòng đầu:
+
+```bash
+cd /opt/res-mana/restaurant-management-system
+docker compose --env-file .env.production ps
+curl -fsS https://api.example.com/health && echo
+docker inspect res-mana-be --format '{{.Created}}'          # thời điểm image được tạo
+curl -fsS -o /dev/null -w '%{http_code}\n' https://example.com/
+docker compose --env-file .env.production logs be --tail=20
+```
+
+**Đọc kết quả thế nào:**
+
+- `ps`: `be`, `postgres`, `redis` đều `(healthy)`. Thiếu `postgres` trong danh sách nghĩa là nó đang ở compose khác —
+  sai thư mục.
+- `/health`: JSON trạng thái, không phải HTML của trang lỗi.
+- `.Created` của image: phải gần thời điểm bạn vừa build. Nếu vẫn là giờ của lần trước, bước `build` đã không chạy hoặc
+  bạn build ở repo khác.
+- Mã HTTP của FE: `200`.
+- 20 dòng log cuối: không có `Error`, không có chuỗi reconnect Redis lặp lại.
 
 ---
 
@@ -1312,6 +1530,10 @@ role rồi đỏ với lỗi khó hiểu, vì `${vars.KHONG_TON_TAI}` biến th�
 **Vì sao cần script trên máy:** GitHub Actions chỉ gửi **một chuỗi commit SHA**. Mọi thứ nguy hiểm — fetch, kiểm tra SHA,
 build, backup, migrate, health check — nằm trong script cố định trên EC2. Nhờ vậy PR không thể chạy lệnh shell tuỳ ý; nó
 chỉ có thể yêu cầu "triển khai commit này", và commit đó phải nằm trong `origin/main`.
+
+**Hai script này làm đúng các bước của mục 11, chỉ khác là tự động:** `deploy-be.sh` = 11.6.1 (build → backup → migrate →
+up → health), `deploy-fe.sh` = 11.6.2. Đọc mục 11 trước khi đọc hai script dưới đây thì mỗi dòng trong script sẽ ứng với
+một việc bạn đã từng làm bằng tay.
 
 ### 15.1. Kiểm tra `flock`
 
@@ -1761,11 +1983,11 @@ nào thật sự đang ở trong network**. Container chết hoặc được t�
 | Caddy phục vụ trang mặc định | `docker exec res-mana-proxy env \| grep DOMAIN` | Biến `DOMAIN` rỗng → thiếu `--env-file .env.production` khi chạy compose proxy |
 | FE mở được nhưng API lỗi CORS / cookie không lưu | 1) `docker compose logs be \| grep -i cors` 2) env `FRONTEND_URL` 3) DevTools → Network → xem request đi tới host nào | `FRONTEND_URL` phải **trùng origin** của FE, gồm cả `https://` và không có `/` cuối |
 | Đổi env FE mà web không đổi | Không có gì để kiểm tra — đây là hành vi đúng | `NEXT_PUBLIC_*` nhúng lúc build. `docker compose build fe` rồi `up -d fe` |
-| BE `Restarting` liên tục, log `P2021` | `docker compose logs be --tail=50` | Bảng chưa tạo. Chạy `deploy:prepare:prod` (mục 11.4) |
+| BE `Restarting` liên tục, log `P2021` | `docker compose logs be --tail=50` | Bảng chưa tạo. Chạy `deploy:prepare:prod` (mục 11.3.3) |
 | BE log `P1000` / `P1001` | `docker exec res-mana-be env \| grep DATABASE_URL` | Sai mật khẩu/URL. Nhớ: Postgres chỉ áp mật khẩu ở **lần tạo volume đầu tiên** |
 | Log BE: `Redis client error` rồi API chết lúc khởi động | `docker compose ps redis`, `docker compose logs redis` | Cố ý: API **dừng** nếu Redis không kết nối được lúc khởi động (bán hàng trừ tồn trên số không biết là nguy hiểm hơn dừng). Khởi động Redis rồi bật lại BE |
 | Redis rớt **giữa** lúc chạy, request treo rồi 5xx | `docker compose ps redis` | Hành vi đã thiết kế: client chờ reconnect tối đa 10 giây rồi trả lỗi thay vì treo vô hạn. Redis lên lại thì API tự phục hồi, không cần restart |
-| Route mới trả **403** | `docker compose logs be \| grep -i permission` | Permission chưa có cho route mới → chạy `create-permissions.js` (mục 15.4), sau khi đánh giá tác động |
+| Route mới trả **403** | `docker compose logs be \| grep -i permission` | Permission chưa có cho route mới → chạy `create-permissions.js` (mục 15.4), sau khi đánh giá tác động. Nếu là lần deploy đầu tiên thì đúng ra phải làm ở mục 11.3.4 |
 | `AssumeRoleWithWebIdentity` bị từ chối | 1) Trust policy `sub` 2) `id-token: write` 3) ARN role trong biến repo | Sai định dạng `sub` (mục 14.3), hoặc deploy từ nhánh không phải `main` |
 | SSM `AccessDenied` | Đọc `details` trong lỗi AWS CLI | Policy thiếu **một trong hai** ARN (document và instance), hoặc sau `GetCommandInvocation` |
 | SSM status `Pending` mãi / `Undeliverable` | Systems Manager → **Fleet Manager → Managed nodes** | Máy offline với SSM: sai Region, sai instance ID, hoặc agent chết (`sudo systemctl restart amazon-ssm-agent`) |
