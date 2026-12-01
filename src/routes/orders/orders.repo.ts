@@ -13,7 +13,6 @@ import { isSameAmount } from '@/shared/service/payment-hardening'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
 import { CogsService } from '@/shared/service/cogs.service'
 import { buildOrderLedgerLines } from '@/shared/service/order-ledger-lines'
-import { computeDepositSettlementAmount } from '@/shared/service/deposit-settlement'
 import { WS_EVENTS } from '@/shared/constants/others.constant'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { AppGateway } from '@/webSockets/app.gateway'
@@ -227,21 +226,43 @@ export class OrdersRepo {
           in: [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY],
         },
       },
-      include: { payment: true, reservation: { select: { depositAmount: true } } },
+      include: { payment: true, reservation: { select: { id: true, depositAmount: true } } },
     })
 
     if (orders.length === 0) {
       throw NoOrdersToPayException
     }
+    /**
+     * Đơn đã tách thì phải thu theo TỪNG PHẦN: thu cả loạt ở đây là thu lại phần khách đã trả, và
+     * phần đã thu không có bút toán đảo nào. Vé #05.
+     */
+    const openSplit = await this.prismaService.orderSplit.findFirst({
+      where: { guestId, status: 'OPEN' },
+      select: { id: true },
+    })
+    if (openSplit) {
+      throw new BadRequestException('Error.OrderHasOpenSplit')
+    }
     // Chi thu tien khi so tien phai thu khop voi so tien da ghi tren Payment (ADR 0001 D7).
     // Don da dat coc thi phai thu = grandTotal - coc da dung, khong phai grandTotal.
+    //
+    // "Cọc đã dùng" đọc từ SỔ chứ không từ `Reservation.depositAmount`: lượt đã huỷ với cọc bảo đảm
+    // thì khoản cọc đã thành phạt cọc (ticket #03), số dư trên sổ bằng 0, và trừ nó khỏi hoá đơn là
+    // vừa giảm tiền phải thu vừa ghi doanh thu lần hai cho cùng một khoản tiền.
     const depositByOrderId = new Map<number, { settled: Prisma.Decimal; outstanding: Prisma.Decimal }>()
     for (const order of orders) {
-      const depositAmount = order.reservation?.depositAmount ?? null
+      const reservation = order.reservation
       // Coc chi duoc tinh khi da THAT SU thu duoc (Payment cua don la SUCCESS). Chua thu thi ca
       // hoa don van phai thu qua Payment cu, khong duoc tru mot khoan tien chua vao ket.
       const depositCollected = order.payment.status === PaymentStatus.SUCCESS
-      const settled = depositCollected ? computeDepositSettlementAmount(depositAmount, order.grandTotal) : new Prisma.Decimal(0)
+      const settled =
+        depositCollected && reservation
+          ? await this.ledgerPosting.deductibleReservationDeposit({
+              reservationId: reservation.id,
+              depositAmount: reservation.depositAmount,
+              grandTotal: order.grandTotal,
+            })
+          : new Prisma.Decimal(0)
       const outstanding = new Prisma.Decimal(order.grandTotal).minus(settled)
       depositByOrderId.set(order.id, { settled, outstanding })
     }
@@ -249,7 +270,11 @@ export class OrdersRepo {
     // Don da coc thi Payment dang giu tien coc, con lai thu bang mot Payment moi nen so tien khac la dung.
     const mismatched = orders.filter((order) => {
       const m = depositByOrderId.get(order.id)!
-      return m.settled.isZero() && !isSameAmount(order.payment.amount, m.outstanding)
+      return (
+        m.settled.isZero() &&
+        order.payment.status === PaymentStatus.PENDING &&
+        !isSameAmount(order.payment.amount, m.outstanding)
+      )
     })
     if (mismatched.length > 0) {
       throw new BadRequestException(
@@ -280,7 +305,7 @@ export class OrdersRepo {
       // Payment dang giu coc da SUCCESS thi KHONG BAO GIO lat lai trang thai cua no: don da coc
       // di qua danh sach rieng ben duoi, o day chi con don chua thu dong nao.
       const pendingPaymentsIds = orders
-        .filter((o) => depositByOrderId.get(o.id)!.settled.isZero())
+        .filter((o) => depositByOrderId.get(o.id)!.settled.isZero() && o.payment.status === PaymentStatus.PENDING)
         .map((o) => o.paymentId)
 
       if (pendingPaymentsIds.length > 0) {
@@ -327,30 +352,36 @@ export class OrdersRepo {
 
         // Don da coc va con phai thu: tao mot Payment RIENG cho phan con lai (orderId), coc giu
         // nguyen Payment cu ma ORDER.paymentId dang tro toi. Coc da phu het hoa don thi khong tao gi.
-        const collected =
-          settled.greaterThan(0) && outstanding.greaterThan(0)
-            ? await tx.payment.create({
-                data: {
-                  amount: outstanding,
-                  method: PaymentMethod[method],
-                  status: PaymentStatus.SUCCESS,
-                  paidAt: new Date(),
-                  currency: 'VND',
-                  branchId: order.branchId,
-                  orderId: order.id,
-                },
-              })
-            : undefined
+        // Payment cua don khong con PENDING (cọc đã bị phạt/hoàn khi lượt đặt bàn bị huỷ) thì toàn bộ
+        // hoá đơn phải đi qua một Payment mới — không có Payment nào khác để ghi lần thu này.
+        const needsFreshPayment = outstanding.greaterThan(0) && (settled.greaterThan(0) || order.payment.status !== PaymentStatus.PENDING)
+        const collected = needsFreshPayment
+          ? await tx.payment.create({
+              data: {
+                amount: outstanding,
+                method: PaymentMethod[method],
+                status: PaymentStatus.SUCCESS,
+                paidAt: new Date(),
+                currency: 'VND',
+                branchId: order.branchId,
+                orderId: order.id,
+              },
+            })
+          : undefined
+        // Payment mới là lần thu này, nên đơn phải trỏ tới nó: báo cáo doanh thu ghép dữ liệu đơn với
+        // bút toán theo `Order.paymentId`, lệch một nhịp là mất chiết khấu của đơn trong báo cáo.
+        if (collected) {
+          await tx.order.update({ where: { id: order.id }, data: { paymentId: collected.id } })
+        }
         // But toan va khoa chong trung phai bam vao dung lan thu tien nay: coc da thu thi la Payment moi.
-        const ledgerPaymentId = settled.isZero() ? order.paymentId : collected?.id
+        const ledgerPaymentId = collected?.id ?? order.paymentId
 
         await this.ledgerPosting.postEntry(
           {
             branchId: order.branchId,
             refType: 'ORDER_PAID_CASH',
             refId: ledgerPaymentId ?? order.paymentId,
-            idempotencyKey:
-              settled.isZero() ? `cash:payment:${ledgerPaymentId}` : `cash:deposit-settle:${ledgerPaymentId ?? order.paymentId}`,
+            idempotencyKey: collected ? `cash:deposit-settle:${collected.id}` : `cash:payment:${order.paymentId}`,
             memo: note?.trim() ? `Thu tiền mặt đơn #${order.id} — ${note.trim()}` : `Thu tiền mặt đơn #${order.id}`,
             lines: lines.map((line) => ({ ...line, orderId: order.id, paymentId: ledgerPaymentId ?? order.paymentId })),
           },

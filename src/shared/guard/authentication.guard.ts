@@ -31,6 +31,13 @@ export class AuthenticationGuard {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    // CORS preflight (OPTIONS) không mang credential theo thiết kế của trình duyệt. Đòi token ở
+    // đây thì preflight trả 401 và trình duyệt **chặn luôn request thật** với mọi route cần
+    // `Authorization` + `Content-Type: application/json` (mọi POST/PUT từ FE).
+    if (context.switchToHttp().getRequest()?.method === 'OPTIONS') {
+      return true
+    }
+
     const authTypesValue = this.getAuthTypeType(context)
     const authTypes = authTypesValue.authTypes
 

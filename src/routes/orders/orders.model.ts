@@ -52,6 +52,9 @@ export const OrderItemSchema = z.object({
   voidedAt: z.coerce.date().nullable().optional(),
   voidedById: z.number().nullable().optional(),
   voidReason: z.string().nullable().optional(),
+  /** trạng thái bếp của dòng (ticket #11) — chi tiết đơn phải thấy món bếp đã xong */
+  kitchenStatus: z.enum(['PENDING', 'COOKING', 'READY']).optional(),
+  sentToKitchenAt: z.coerce.date().nullable().optional(),
 })
 
 export const OrderGuestSchema = guestSchema.extend({

@@ -1,7 +1,7 @@
 /* eslint-disable prefer-const */
-import { Prisma } from '@prisma/client'
 import { Injectable } from '@nestjs/common'
 import { PrismaService } from '@/shared/service/prisma.service'
+import { StockReceiptInput, applyStockReceipt } from '@/shared/service/stock-receipt-posting'
 import {
   CreateIngredientBodyType,
   GetAllIngredientResType,
@@ -152,82 +152,24 @@ export class IngredientRepo {
   /**
    * Ghi 1 lần nhập hàng và CỘNG DỒN tồn kho trong CÙNG transaction.
    *
-   * Dùng `increment` (không ghi đè) nên không thể "nhập 5 mà mất 10". Giá vốn tính lại theo
-   * bình quân gia quyền: (tồn cũ × giá cũ + SL nhập × giá nhập) / (tồn cũ + SL nhập).
-   * Nếu tồn cũ ≤ 0 thì lấy thẳng giá nhập lần này (không chia cho số âm/0).
+   * Phép tính tồn/giá vốn nằm ở `applyStockReceipt` (dùng chung với đường nhận hàng từ đơn mua,
+   * ticket #08) — ở đây chỉ mở transaction cho một phiếu lẻ. Hai bản sao của phép chia bình quân gia
+   * quyền sẽ lệch nhau ngay lần sửa đầu tiên, và lệch ở đây là sai giá vốn hàng bán.
    */
-  async createStockReceipt({
-    ingredientId,
-    quantity,
-    unitCost,
-    supplier,
-    note,
-    images,
-    createdById,
-  }: {
-    ingredientId: number
-    quantity: number
-    unitCost: number
-    supplier?: string
-    note?: string
-    images?: string[]
-    createdById: number
-  }) {
-    return this.prismaService.$transaction(async (tx) => {
-      const ingredient = await tx.ingredient.findUnique({
-        where: { id: ingredientId, deletedAt: null },
-        select: { id: true, stock: true, unitCost: true },
-      })
-      if (!ingredient) return null
-
-      const oldStock = Number(ingredient.stock)
-      const oldCost = Number(ingredient.unitCost)
-      const newStock = oldStock + quantity
-      /**
-       * Bình quân gia quyền, nhưng `oldCost = 0` nghĩa là **CHƯA KHAI GIÁ**, không phải "hàng miễn phí".
-       * Nếu vẫn chia bình quân thì tồn cũ kéo giá vốn xuống sai (4kg giá 0 + 5kg giá 50k -> 27.7k
-       * trong khi thực tế vừa mua 50k). Chỉ bình quân khi đã biết giá cũ.
-       */
-      const hasKnownOldCost = oldStock > 0 && oldCost > 0
-      const newUnitCost = hasKnownOldCost ? (oldStock * oldCost + quantity * unitCost) / newStock : unitCost
-
-      const updated = await tx.ingredient.update({
-        where: { id: ingredientId },
-        data: {
-          /**
-           * `increment` chứ KHÔNG ghi `newStock` tuyệt đối: hai phiếu nhập đồng thời cùng đọc
-           * `oldStock` rồi ghi đè thì một phiếu biến mất. `stock` trả về là số sau khi cộng.
-           */
-          stock: { increment: quantity },
-          unitCost: new Prisma.Decimal(Math.round(newUnitCost * 100) / 100),
-        },
-        select: { id: true, name: true, stock: true, unitCost: true, unitId: true, minStock: true },
-      })
-
-      const receipt = await tx.stockReceipt.create({
-        data: {
-          ingredientId,
-          quantity,
-          unitCost: new Prisma.Decimal(unitCost),
-          supplier: supplier?.trim() || null,
-          note: note?.trim() || null,
-          images: images ?? [],
-          stockAfter: newStock,
-          createdById,
-        },
-      })
-
-      return { receipt, ingredient: updated }
-    })
+  async createStockReceipt(input: StockReceiptInput) {
+    return this.prismaService.$transaction((tx) => applyStockReceipt(tx, input))
   }
 
-  /** Lịch sử nhập hàng của 1 nguyên liệu, mới nhất trước */
+  /** Lịch sử nhập hàng của 1 nguyên liệu, mới nhất trước. Kèm nhà cung cấp trong danh mục. */
   listStockReceipts(ingredientId: number, limit = 50) {
     return this.prismaService.stockReceipt.findMany({
       where: { ingredientId },
       orderBy: { receivedAt: 'desc' },
       take: limit,
-      include: { createdBy: { select: { name: true } } },
+      include: {
+        createdBy: { select: { name: true } },
+        supplierRef: { select: { id: true, code: true, name: true } },
+      },
     })
   }
 }

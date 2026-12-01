@@ -524,7 +524,26 @@ describe('Customer (e2e)', () => {
   it('đặt bàn có hỏi khách: đồng ý nhận ưu đãi được ghi ngay khi thu SĐT', async () => {
     const phone = '0999000333'
     await prisma.customer.deleteMany({ where: { phone } })
-    const table = await prisma.tableNode.findFirstOrThrow({ where: { status: 'AVAILABLE', deletedAt: null }, select: { id: true } })
+    // Bàn riêng của test: bàn có sẵn trong DB dev đã có lượt giữ khung giờ gần đây, và từ ticket #02
+    // điều đó là 409 thật — không phải chuyện test này muốn kiểm.
+    const area = await prisma.area.findFirstOrThrow({ where: { deletedAt: null }, orderBy: { id: 'asc' } })
+    const table = await prisma.tableNode.create({
+      data: {
+        name: `e2e consent ${Date.now()}`,
+        seats: 2,
+        type: 'TABLE',
+        status: 'AVAILABLE',
+        positionX: 0,
+        positionY: 0,
+        width: 60,
+        height: 60,
+        imageUrl: '',
+        areaId: area.id,
+        branchId: area.branchId,
+        token: `e2econsent${Date.now()}`,
+      },
+      select: { id: true },
+    })
 
     const res = await api()
       .post('/reservation')
@@ -541,17 +560,17 @@ describe('Customer (e2e)', () => {
         preOrderItems: [],
         marketingConsent: true,
       })
-    expect(res.status).toBe(201)
-
     try {
+      expect(res.status).toBe(201)
+
       const customer = await prisma.customer.findFirstOrThrow({ where: { phone }, select: { id: true } })
       const rows = await prisma.consentLog.findMany({ where: { customerId: customer.id } })
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({ purpose: 'MARKETING', granted: true })
     } finally {
-      const reservationId = res.body.data?.reservation?.id ?? res.body.data?.id
-      if (reservationId) await prisma.reservation.deleteMany({ where: { id: reservationId } })
-      await prisma.tableNode.updateMany({ where: { id: table.id, status: 'RESERVED' }, data: { status: 'AVAILABLE' } })
+      // xoá theo bàn: lượt đặt bàn và bàn đều do test này tạo, không phải dò id trong response
+      await prisma.reservation.deleteMany({ where: { tableNodeId: table.id } })
+      await prisma.tableNode.deleteMany({ where: { id: table.id } })
       await prisma.customer.deleteMany({ where: { phone } })
     }
   })

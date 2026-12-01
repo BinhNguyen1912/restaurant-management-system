@@ -34,6 +34,11 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5433/ecommerce?schema=public
       REDIS_URL: redis://localhost:6379
       PORT: 4000
+      # Như `ci.yml`: Node đọc TZ MỘT LẦN lúc khởi động; `src/shared/config/timezone.ts` gán
+      # `process.env.TZ` thì trên Node 20 KHÔNG còn tác dụng. Thiếu dòng này, tiến trình chạy UTC
+      # trong khi nghiệp vụ cắt ngày theo VN: biên ngày dựng bằng `new Date('...T00:00:00')` rơi vào
+      # 07:00 giờ VN, nên cửa sổ "hôm nay" hụt 7 tiếng đầu ngày — đúng lúc CI hay chạy.
+      TZ: Asia/Ho_Chi_Minh
       # `src/shared/config.ts` đọc ĐÚNG các tên này (`Admin_email`, không phải ADMIN_EMAIL);
       # dotenv không override process.env nên giá trị ở đây thắng file .env.
       # e2e đăng nhập bằng chính tài khoản này.

@@ -37,6 +37,11 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      # `tsconfig.json` chỉ include `src`, nên `test/**` chưa từng được tsc kiểm: một e2e sai kiểu
+      # vẫn xanh vì jest chỉ biên dịch file nó chạm tới. Cổng này kiểm cả `test/**`.
+      - name: Typecheck tests
+        run: npm run test:types
+
       - name: Unit tests
         run: npx jest --ci --silent
 

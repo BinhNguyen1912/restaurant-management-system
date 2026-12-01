@@ -1,10 +1,11 @@
 import { toMoneyNumbers } from '@/shared/service/money-serializer'
+import { activeHoldWhere } from '@/routes/reservation/reservation-slot'
 import { computeOrderMoney } from '@/shared/service/order-money'
 import { CACHE_KEYS } from '@/cache/cache.constant'
 import { CacheService } from '@/cache/services/cache.service'
 import { deduct_stock, revert_stock } from '@/shared/constants/lua.constant'
 import { OrderStatus, PaymentStatus, TypeToOrderStatus, TypeToOrderStatusType } from '@/shared/constants/order.constant'
-import { Inventory_Queue, ManagerRoom, WS_EVENTS } from '@/shared/constants/others.constant'
+import { branchRoom, Inventory_Queue, ManagerRoom, WS_EVENTS } from '@/shared/constants/others.constant'
 import { SkuStatus } from '@/shared/constants/sku.constant'
 import { TableStatus, TableStatusType } from '@/shared/constants/table.constant'
 import {
@@ -74,9 +75,10 @@ export class SharedOrdersRepo {
    * + đảo, không sửa bản gốc), đảo luôn giá vốn, và đánh dấu `Payment` đã hoàn.
    *
    * Tìm bút toán theo **đơn** (`LedgerLine.orderId`) chứ không theo `Order.paymentId`: đơn có cọc
-   * thì phần còn lại được thu bằng một `Payment` MỚI (`collected`) và bút toán mang `refId` của
-   * payment đó, trong khi `Order.paymentId` vẫn trỏ về payment cọc. Tìm theo payment cọc thì không
-   * thấy bút toán nào, và code cũ bỏ qua trong im lặng — doanh thu của đơn đã huỷ ở lại sổ.
+   * thì phần còn lại được thu bằng một `Payment` MỚI (`collected`), bút toán mang `refId` của
+   * payment đó và `Order.paymentId` được trỏ sang nó, trong khi bút toán nhận cọc mang `refId` của
+   * payment cọc. Tìm theo `Order.paymentId` thì chỉ thấy một nửa số bút toán của đơn, và code cũ bỏ
+   * qua trong im lặng — doanh thu của đơn đã huỷ ở lại sổ.
    *
    * `idempotencyKey` theo bút toán gốc (+ `reversalOfId` UNIQUE) ⇒ huỷ 2 lần chỉ sinh 1 bút toán đảo.
    *
@@ -425,9 +427,16 @@ export class SharedOrdersRepo {
   private async validateTableBeforeCreateOrder({
     tableNodeId,
     tx,
+    slotOwner,
   }: {
     tableNodeId: number
     tx: PrismaTransaction
+    /**
+     * Đơn đặt món trước của MỘT lượt đặt bàn: việc giữ bàn theo khung giờ đã do ma trận của
+     * `reservation` quyết định (ticket #02). Cờ `RESERVED` từ đó chỉ còn là tín hiệu trên bản đồ,
+     * nên chặn ở đây là chặn oan — bàn có lượt 21:00 vẫn phải nhận được đơn đặt trước của lượt đó.
+     */
+    slotOwner?: 'reservation'
   }): Promise<
     TableNodeType & {
       branchId: number
@@ -453,8 +462,15 @@ export class SharedOrdersRepo {
       throw new BadRequestException(`Bàn ${table.name || table.id} không khả dụng. Vui lòng chọn bàn khác!`)
     }
 
-    if (table.status === TableStatus.RESERVED) {
-      throw new BadRequestException(`Bàn ${table.name || table.id} đã được đặt trước. Vui lòng chọn bàn khác!`)
+    if (slotOwner !== 'reservation') {
+      /**
+       * Không đọc cờ `RESERVED` (ticket #04): cờ đó bật cho **mọi** lượt chưa kết thúc, kể cả lượt
+       * tuần sau, và tắt ngay khi lễ tân mở bàn — đúng lúc cần chặn nhất. Câu hỏi đúng là "bàn này
+       * đang chờ khách đặt trước nào chưa vào bàn không". Khách của lượt đã vào bàn (`CHECKED_IN`)
+       * không bị chặn, nếu không chính cổng này đuổi khách của mình ra khỏi bàn.
+       */
+      const hold = await tx.reservation.findFirst({ where: activeHoldWhere(table.id), select: { id: true } })
+      if (hold) throw new BadRequestException(`Bàn ${table.name || table.id} đã được đặt trước. Vui lòng chọn bàn khác!`)
     }
 
     return {
@@ -915,12 +931,20 @@ export class SharedOrdersRepo {
        */
       const booking = await tx.reservation.findUnique({
         where: { id: reservationId },
-        select: { customerId: true },
+        select: { customerId: true, tableNodeId: true },
       })
+
+      /**
+       * Bỏ qua cổng `RESERVED` chỉ đúng cho đơn của CHÍNH lượt đặt bàn đang giữ cái bàn đó. Lượt
+       * không tồn tại, hoặc đơn trỏ sang bàn khác, thì vẫn đi qua cổng thường — nếu không, ai gọi
+       * được hàm này với một `reservationId` bất kỳ là mở được cổng cho mọi bàn.
+       */
+      const ownsSlot = booking?.tableNodeId === tableNodeId
 
       const table = await this.validateTableBeforeCreateOrder({
         tableNodeId,
         tx,
+        ...(ownsSlot ? { slotOwner: 'reservation' as const } : {}),
       })
 
       const skuPromises = await this.validateSku({
@@ -1098,6 +1122,8 @@ export class SharedOrdersRepo {
               skuPrice: true,
               quantity: true,
               voidedAt: true,
+              // đã gửi bếp chưa: huỷ món bếp ĐÃ thấy thì màn hình bếp phải bỏ dòng đó ngay
+              sentToKitchenAt: true,
               // mức thuế snapshot của dòng: tính lại tiền phải ra đúng số cũ, kể cả đơn trộn mức
               taxRate: true,
             },
@@ -1189,12 +1215,27 @@ export class SharedOrdersRepo {
       // Nguyên liệu của món bị huỷ quay lại kho; chỉ món đó, không phải cả đơn.
       const stockRestore = await this.computeOrderIngredientUsage(tx, [{ skuId: item.skuId, quantity: item.quantity }])
 
-      return { order: updatedOrder, stockRestore }
+      return {
+        order: updatedOrder,
+        stockRestore,
+        branchId: current.branchId,
+        // Bếp chưa thấy món đó thì không ai phải dọn; đã thấy rồi thì phải phát sự kiện bỏ dòng
+        kitchenSent: Boolean(item.sentToKitchenAt),
+      }
     })
 
-    const { order, stockRestore } = await resultPromise
+    const { order, stockRestore, branchId: voidedBranchId, kitchenSent } = await resultPromise
     if (stockRestore.length > 0) {
       await this.revertDeductedStock(stockRestore)
+    }
+
+    // Huỷ món đã gửi bếp: màn hình bếp bỏ dòng ngay, không đợi tải lại (yêu cầu của ticket #11)
+    if (kitchenSent) {
+      this.appGateway.server?.to(branchRoom(voidedBranchId)).emit(WS_EVENTS.KITCHEN_ITEM_VOIDED, {
+        orderId,
+        branchId: voidedBranchId,
+        itemId,
+      })
     }
 
     const guestId = order.guest?.id
@@ -1596,8 +1637,11 @@ export class SharedOrdersRepo {
         if (target.status === TableStatus.OUT_OF_SERVICE) {
           throw new BadRequestException('Error.TableBrokenOrUnavailable')
         }
-        // Bàn đã đặt trước cho khách khác: chiếm là mất lượt đặt của họ.
-        if (target.status === TableStatus.RESERVED) throw new BadRequestException('Error.TargetTableReserved')
+        // Bàn đang chờ khách đặt trước tới: chiếm là mất lượt của họ. Không đọc cờ `RESERVED` —
+        // cờ bật cho cả lượt tuần sau và tắt khi bàn được mở, nên nó vừa chặn oan vừa bỏ lọt
+        // (ticket #04). Khách của lượt đã vào bàn (`CHECKED_IN`) không nằm trong nhóm chặn.
+        const hold = await tx.reservation.findFirst({ where: activeHoldWhere(target.id), select: { id: true } })
+        if (hold) throw new BadRequestException('Error.TargetTableReserved')
         if (target.openedAt || target.status === TableStatus.OCCUPIED) {
           throw new ConflictException('Error.TargetTableNotAvailable')
         }
@@ -1609,7 +1653,9 @@ export class SharedOrdersRepo {
             deletedAt: null,
             branchId: current.branchId,
             openedAt: null,
-            status: TableStatus.AVAILABLE,
+            // `RESERVED` nhận được: bàn có lượt cho khung giờ khác vẫn phục vụ khách vãng lai được.
+            // Chỗ chặn thật là kiểm khung giờ đang chạy ở trên, không phải cái cờ này (ticket #04).
+            status: { in: [TableStatus.AVAILABLE, TableStatus.RESERVED] },
           },
           data: {
             status: TableStatus.OCCUPIED,

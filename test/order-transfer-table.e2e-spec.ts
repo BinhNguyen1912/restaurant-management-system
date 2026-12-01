@@ -35,6 +35,7 @@ describe('Chuyển đơn sang bàn khác (e2e)', () => {
   const createdGuestIds: number[] = []
   const createdUserIds: number[] = []
   const createdAreaIds: number[] = []
+  const createdReservationIds: number[] = []
 
   const api = () => request(app.getHttpServer())
   const auth = () => ({ Authorization: `Bearer ${token}` })
@@ -83,6 +84,9 @@ describe('Chuyển đơn sang bàn khác (e2e)', () => {
   }, 120_000)
 
   afterAll(async () => {
+    if (createdReservationIds.length) {
+      await prisma.reservation.deleteMany({ where: { id: { in: createdReservationIds } } })
+    }
     if (createdOrderIds.length) {
       await prisma.productSKUSnapshot.deleteMany({ where: { orderId: { in: createdOrderIds } } })
       await prisma.order.deleteMany({ where: { id: { in: createdOrderIds } } })
@@ -285,14 +289,47 @@ describe('Chuyển đơn sang bàn khác (e2e)', () => {
     expect(after!.tableNodeId).toBe(from.id)
   })
 
-  it('bàn đích đã đặt trước ⇒ 400 Error.TargetTableReserved (không chiếm lượt đặt của khách khác)', async () => {
+  it('bàn đích đang chờ khách đặt trước tới ⇒ 400 Error.TargetTableReserved (không chiếm lượt của khách khác)', async () => {
     const from = await makeTable()
     const reserved = await makeTable({ status: 'RESERVED' })
+    /**
+     * Lượt **đang diễn ra**, dựng thẳng bằng DB: API chỉ nhận giờ tương lai, còn đây là hình dạng có
+     * thật của "khách đặt 19:00 hôm qua cho 19:00 hôm nay, lễ tân đã xác nhận".
+     */
+    const hold = await prisma.reservation.create({
+      data: {
+        userId: adminId!,
+        createdById: adminId,
+        customerName: 'Khách đang tới',
+        customerPhone: '0900000000',
+        guestCount: 2,
+        reservationTime: new Date(Date.now() - 20 * 60_000),
+        hasPreOrder: false,
+        status: 'CONFIRMED',
+        tableNodeId: reserved.id,
+        branchId,
+      },
+    })
+    createdReservationIds.push(hold.id)
+
     await openTable(from.id)
     const order = await makeOrder({ tableNodeId: from.id })
 
     const res = await transfer(order.id, reserved.id).expect(400)
     expect(res.body.message).toBe('Error.TargetTableReserved')
+  })
+
+  it('bàn chỉ bật cờ RESERVED mà không có lượt nào đang giữ: chuyển được (cờ không còn là cổng)', async () => {
+    // Cờ bật cho mọi lượt chưa kết thúc, kể cả lượt tuần sau; lễ tân phải xếp được khách vãng lai
+    // vào bàn đó trong khung giờ đang trống (ticket #04).
+    const from = await makeTable()
+    const futureOnly = await makeTable({ status: 'RESERVED' })
+    await openTable(from.id)
+    const order = await makeOrder({ tableNodeId: from.id })
+
+    await transfer(order.id, futureOnly.id).expect(201)
+    const moved = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+    expect(moved.tableNodeId).toBe(futureOnly.id)
   })
 
   it('bàn đích hỏng ⇒ 400 Error.TableBrokenOrUnavailable', async () => {

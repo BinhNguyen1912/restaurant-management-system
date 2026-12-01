@@ -202,7 +202,7 @@ phân tán (M12); `npm audit` 35/18 lỗ hổng (M13). Tất cả nằm trong c�
 
 | Cổng | Lệnh / cách đo | Ngưỡng đạt |
 |---|---|---|
-| G1 Typecheck | `npx tsc --noEmit` (BE, FE) | 0 lỗi |
+| G1 Typecheck | `npx tsc --noEmit` + `npm run test:types` (BE), `next build` (FE) | 0 lỗi |
 | G2 Unit + contract | `npx jest --silent` | 100% pass, mỗi lỗi fix phải có test tái hiện |
 | G3 E2E thật | `npm run test:e2e` với Postgres+Redis | 100% pass |
 | G4 Bất biến dữ liệu | `GET /ledger-entry/integrity` sau mỗi kịch bản E2E | `difference = 0`, `unbalancedEntries = 0`, `paymentsWithoutEntry = 0` |

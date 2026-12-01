@@ -32,6 +32,9 @@ const StaffPolicy: RolePolicy = {
   REMINDERS: ['GET', 'POST', 'PATCH', 'DELETE'],
   RESERVATION: ['GET', 'POST'],
   INGREDIENTS: ['GET', 'POST', 'PUT', 'DELETE'],
+  // Danh mục nhà cung cấp: thủ kho nhập hàng hằng ngày phải chọn được nhà cung cấp, và khai mới
+  // khi gặp người bán lần đầu. Xoá vẫn bị chặn ở service nếu đã có phiếu nhập.
+  SUPPLIERS: ['GET', 'POST', 'PUT', 'DELETE'],
   RECIPES: ['GET', 'POST', 'PUT', 'DELETE'],
   UNIT: ['GET', 'POST', 'PATCH', 'DELETE'],
   'UNIT-CONVERSION': ['GET', 'POST', 'PATCH', 'DELETE'],
@@ -42,6 +45,22 @@ const StaffPolicy: RolePolicy = {
   // Phiếu tính tiền: thu ngân cấp phiếu (POST) và in lại (GET). Đơn đã thu tiền mới cấp được —
   // chốt chặn nằm ở InvoiceRepo, không phải ở quyền.
   INVOICES: ['GET', 'POST'],
+  // Tách hoá đơn: thu ngân tách và thu từng phần (tiền vẫn đi qua Payment + sổ như cũ)
+  'ORDER-SPLITS': ['GET', 'POST'],
+  /**
+   * Đơn mua hàng (F2 đợt 2): thủ kho đặt hàng và NHẬN hàng từng đợt — nhận hàng là việc của người
+   * đứng ở kho, không phải của kế toán. Không có DELETE: đơn sai thì huỷ/đóng, đơn đã sinh phiếu nhập
+   * thì còn dấu vết trong sổ kho.
+   */
+  'PURCHASE-ORDERS': ['GET', 'POST', 'PUT'],
+  // Kiểm kê + hao hụt: thủ kho đếm, ghi số đếm, chốt phiên và ghi hao hụt ngoài phiên
+  STOCKTAKES: ['GET', 'POST', 'PATCH'],
+  /**
+   * Màn hình bếp (F5): phục vụ gửi bếp (POST), bếp đọc hàng đợi (GET) và chuyển trạng thái (PATCH).
+   * POST ở đây gồm cả `/kitchen/orders/:id/send` — gửi bếp là thao tác của phục vụ, không phải của
+   * quản lý, nên đừng đẩy nó lên ADMIN.
+   */
+  KITCHEN: ['GET', 'POST', 'PATCH'],
   // Nhật ký sổ cái + đối soát: dữ liệu kế toán, chỉ ADMIN (STAFF xem được ca/két của mình)
   LEDGER: [],
   // Báo cáo doanh thu (đọc projection từ sổ cái): dữ liệu tài chính, chỉ ADMIN
@@ -56,6 +75,14 @@ const StaffPolicy: RolePolicy = {
   // mình); ghi chú chăm sóc khách và báo cáo khách mới/quay lại là của ADMIN (không khai báo).
   // POST = đổi điểm thành giảm giá trên hoá đơn — quầy thu ngân làm thay khách, nên STAFF có.
   CUSTOMERS: ['GET', 'POST'],
+  /**
+   * Chiến dịch quảng cáo (F6): KHÔNG khai báo gì cho STAFF — fail closed, chỉ ADMIN.
+   *
+   * Gửi tin quảng cáo là dùng dữ liệu cá nhân cho mục đích khác với việc phục vụ khách, dựa trên
+   * đồng ý `MARKETING`, và không rút lại được. Đây là quyết định của người chịu trách nhiệm, không
+   * phải thao tác vận hành hằng ngày — khác với việc quầy ghi nhận đồng ý hộ khách (CUSTOMERS).
+   */
+  CAMPAIGNS: [],
   // Cấu hình thuế/phí của chi nhánh: STAFF chỉ ĐỌC (để FE hiện dòng VAT khi tạo đơn)
   BRANCHES: ['GET'],
   // chi doc: noi dung menu + danh muc role
@@ -86,8 +113,14 @@ const AccountantPolicy: RolePolicy = {
   DASHBOARD: ['GET', 'POST'],
   // danh muc tai khoan ke toan: chi doc de doi chieu so
   'LEDGER-ACCOUNTS': ['GET'],
+  // đơn mua hàng: kế toán CHỈ ĐỌC để đối chiếu hàng đã đặt/hàng đã về với hoá đơn (đợt 3)
+  'PURCHASE-ORDERS': ['GET'],
+  // danh mục nhà cung cấp: kế toán đọc để đối chiếu công nợ phải trả (đợt 3), không tự khai NCC
+  SUPPLIERS: ['GET'],
   // phiếu tính tiền đã cấp: kế toán đọc để đối chiếu với sổ cái, không tự cấp phiếu
   INVOICES: ['GET'],
+  // kiểm kê/hao hụt: kế toán CHỈ ĐỌC để đối chiếu chi phí hao hụt với sổ, không tự chốt phiên
+  STOCKTAKES: ['GET'],
   // noi dung menu de biet mon nao ban chay (chi doc)
   PRODUCT: ['GET'],
   CATEGORY: ['GET'],

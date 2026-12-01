@@ -32,6 +32,11 @@ export const AUDIT_ACTIONS = [
   'ORDER_MERGED',
   // huỷ MỘT MÓN của đơn đang mở (khác huỷ cả đơn): động vào tiền của hoá đơn nên phải có dấu
   'ORDER_ITEM_VOIDED',
+  // gửi bếp / đổi trạng thái bếp: ai báo bếp, bếp ai làm xong — món ra chậm thì phải truy được
+  'KITCHEN_ITEM_SENT',
+  'KITCHEN_ITEM_STATUS_CHANGED',
+  // gửi chiến dịch quảng cáo: ghi phân khúc + SỐ người nhận, không ghi SĐT từng người
+  'CAMPAIGN_SENT',
   'ORDER_DISCOUNT_CHANGED',
   'ORDER_PRICE_CHANGED',
   'PRODUCT_PRICE_CHANGED',
@@ -67,6 +72,28 @@ export const AUDIT_ACTIONS = [
   'LEDGER_ACCOUNT_CREATED',
   'LEDGER_ACCOUNT_UPDATED',
   'LEDGER_ACCOUNT_DELETED',
+  // đổi trạng thái lượt đặt bàn (lễ tân xác nhận / khách vào bàn / khách không tới / hoàn tất /
+  // huỷ) — trạng thái quyết định chuyện gì xảy ra với tiền cọc, nên phải biết ai đổi, từ đâu sang đâu
+  'RESERVATION_STATUS_CHANGED',
+  // tách hoá đơn (ticket #05): tạo kế hoạch chia và thu từng phần — mỗi phần là một lần tiền vào,
+  // nên phải biết ai tách, chia mấy phần, ai thu phần nào
+  'ORDER_SPLIT_CREATED',
+  'ORDER_SPLIT_PART_PAID',
+  'ORDER_SPLIT_COMPLETED',
+  // danh mục nhà cung cấp (ticket #07): phiếu nhập và (đợt 3) công nợ phải trả dựa vào danh mục này,
+  // nên tạo/đổi tên/xoá một nhà cung cấp phải để lại dấu như đổi danh mục tài khoản kế toán
+  'SUPPLIER_CREATED',
+  'SUPPLIER_UPDATED',
+  'SUPPLIER_DEACTIVATED',
+  'SUPPLIER_DELETED',
+  // đơn mua hàng (ticket #08): đặt hàng với nhà cung cấp là cam kết tiền, nhận hàng là tiền đã thành
+  // hàng trong kho — cả hai phải truy được ai làm, đợt nào, bao nhiêu
+  'PURCHASE_ORDER_CREATED',
+  'PURCHASE_ORDER_UPDATED',
+  'PURCHASE_ORDER_CONFIRMED',
+  'PURCHASE_ORDER_RECEIVED',
+  'PURCHASE_ORDER_CANCELLED',
+  'PURCHASE_ORDER_CLOSED',
 ] as const
 
 export type AuditActionType = (typeof AUDIT_ACTIONS)[number]
@@ -82,6 +109,11 @@ export const AUDIT_ENTITY_TYPES = [
   'USER',
   'INGREDIENT',
   'LEDGER_ACCOUNT',
+  'RESERVATION',
+  'ORDER_SPLIT',
+  'SUPPLIER',
+  'PURCHASE_ORDER',
+  'CAMPAIGN',
 ] as const
 
 export type AuditEntityTypeValue = (typeof AUDIT_ENTITY_TYPES)[number]

@@ -1,4 +1,5 @@
 import { roleName } from '@/shared/constants/role.constant'
+import { activeHoldWhere } from '@/routes/reservation/reservation-slot'
 import { TableStatus } from '@/shared/constants/table.constant'
 import { CreateGuestType, GuestLoginResType, GuestLoginType } from '@/shared/models/shared-guest.model'
 import { PrismaService } from '@/shared/service/prisma.service'
@@ -29,7 +30,13 @@ export class SharedGuestRepo {
       throw new UnprocessableEntityException('Error.TableBrokenOrUnavailable')
     }
     if (table.status == TableStatus.RESERVED) {
-      throw new UnprocessableEntityException('Error.TableReserved')
+      /**
+       * Cờ `RESERVED` bật cho **mọi** lượt chưa kết thúc, kể cả lượt tối nay, nên nó không trả lời
+       * được câu hỏi ở đây. Chỉ từ chối khi có khách đang giữ bàn **ngay bây giờ**: bàn có lượt
+       * 19:00 vẫn phải phục vụ được khách quét QR lúc 11:00 (ticket #04).
+       */
+      const hold = await this.prismaService.reservation.findFirst({ where: activeHoldWhere(table.id), select: { id: true } })
+      if (hold) throw new UnprocessableEntityException('Error.TableReserved')
     }
     /**
      * Khách chỉ quét QR được khi NHÂN VIÊN đã mở bàn.
