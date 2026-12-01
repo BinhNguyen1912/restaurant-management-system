@@ -3,7 +3,9 @@
 #
 # Vì sao CHỈ Postgres là nguồn sự thật: sổ cái là append-only và mọi con số báo cáo đều tính lại
 # được từ nó (`DailyBranchSummary` chỉ là projection). Redis chỉ giữ tồn kho đang dùng + cache —
-# tồn kho vẫn có trong `Ingredient.stock`, nên Redis mất thì `npm run reconcile` dựng lại được.
+# tồn kho vẫn có trong `Ingredient.stock`, nên Redis mất thì dựng lại Redis từ DB được bằng
+# `docker compose exec be node dist/scripts/ScriptOfSystem/reconcile-inventory.js --fix`
+# (script này KHÔNG có npm script tương ứng — gọi thẳng file trong dist).
 # => Không cần backup Redis; cần backup Postgres và cần biết cách dựng lại Redis.
 #
 # Dùng:
