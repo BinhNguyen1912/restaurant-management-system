@@ -1,35 +1,49 @@
 import { ArgumentsHost, Catch, HttpException, Logger } from '@nestjs/common'
 import { BaseExceptionFilter } from '@nestjs/core'
-import { ZodSerializationException } from 'nestjs-zod'
-import { ZodError } from 'zod'
-//Catch — decorator để đánh dấu class là một Exception Filter và chỉ định loại exception mà filter đó sẽ bắt.
+
+type ErrorRequest = {
+  method?: string
+  originalUrl?: string
+  url?: string
+  route?: { path?: string }
+  role?: { id?: number; name?: string }
+  user?: { userId?: number; roleName?: string; roleId?: number }
+}
+
 @Catch(HttpException)
-//Base class = lớp cơ sở, tức là lớp cha (superclass) mà các lớp khác kế thừa (extends).
 export class HttpExceptionFilter extends BaseExceptionFilter {
-  //BaseExceptionFilter — lớp base của Nest cung cấp hành vi xử lý exception mặc định; khi override, bạn có thể gọi super.catch(...) để dùng hành vi mặc định.
   private readonly logger = new Logger(HttpExceptionFilter.name)
+
   catch(exception: HttpException, host: ArgumentsHost) {
-    //ArgumentsHost Là object “bao bọc” context của request
-    //Dùng để truy xuất Request / Response trong context HTTP (cũng có thể switch sang WebSocket hoặc RPC)
-    if (exception instanceof ZodSerializationException) {
-      const zodError = exception.getZodError()
-      if (zodError instanceof ZodError) {
-        this.logger.error(`ZodSerializationException: ${zodError.message}`)
-      }
+    const request = host.switchToHttp().getRequest<ErrorRequest>()
+    const status = exception.getStatus()
+    const response: unknown = exception.getResponse()
+    const message: unknown =
+      typeof response === 'string'
+        ? response
+        : response !== null && typeof response === 'object' && 'message' in response
+          ? response.message
+          : undefined
+    // Only log known error keys, not arbitrary validation messages or exception payloads.
+    const code = typeof message === 'string' && /^Error\.[A-Za-z0-9_.]+$/.test(message) ? message : exception.name
+    const line = JSON.stringify({
+      event: 'http_error',
+      method: request.method,
+      // Query strings can contain OAuth tokens, payment signatures and personal data.
+      path: (request.originalUrl ?? request.url ?? '').split(/[?#]/, 1)[0],
+      route: request.route?.path,
+      status,
+      code,
+      role: request.role?.name ?? request.user?.roleName,
+      roleId: request.role?.id ?? request.user?.roleId,
+      userId: request.user?.userId,
+    })
+    if (status >= 500) {
+      this.logger.error(line)
+    } else {
+      this.logger.warn(line)
     }
+    // Keep Nest's existing response body and status unchanged.
     super.catch(exception, host)
   }
 }
-/**
- * BaseExceptionFilter là một lớp cơ sở do NestJS cung cấp sẵn.
-
-Nó đã có sẵn logic mặc định để:
-
-Lấy status code từ exception.getStatus().
-
-Lấy payload từ exception.getResponse().
-
-Gửi response JSON về cho client qua response.status(...).json(...).
-
-Log lỗi trong môi trường dev.
- */

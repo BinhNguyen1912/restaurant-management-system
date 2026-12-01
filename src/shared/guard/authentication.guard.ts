@@ -68,8 +68,7 @@ export class AuthenticationGuard {
           return true
         }
       } catch (error) {
-        console.log('error', error)
-
+        // The HTTP exception filter logs the final failure with request context.
         lastError = error
       }
     }
