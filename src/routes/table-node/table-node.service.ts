@@ -142,8 +142,16 @@ export class TableNodeService {
     const branchId = await this.scopeOf(actor)
     return await this.tableNodeRepo.delete({ TableNodeId, deletedById, isHard: true, branchId })
   }
+  /**
+   * Xoá mọi bàn của một khu (xoá mềm).
+   *
+   * Bàn đang có khách thì TỪ CHỐI (409) thay vì xoá: bàn biến khỏi sơ đồ là khách đang ngồi mất
+   * phiên QR, và nhân viên không còn chỗ nào để bấm thu tiền. Đóng bàn trước rồi xoá khu.
+   */
   async deleteAllByArea(areaId: number, actor?: { userId?: number; roleName?: string }) {
     const branchId = await this.scopeOf(actor)
-    return await this.tableNodeRepo.deleteAllByArea({ areaId, branchId })
+    const inUse = await this.tableNodeRepo.countInUseByArea({ areaId, branchId })
+    if (inUse > 0) throw new ConflictException({ message: 'Error.TableNodeInUseByArea', inUse })
+    return await this.tableNodeRepo.deleteAllByArea({ areaId, branchId, deletedById: actor?.userId })
   }
 }

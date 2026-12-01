@@ -51,8 +51,8 @@ export const KitchenSnapshotSchema = z.object({
     READY: z.number(),
   }),
   serverTime: z.coerce.date(),
-  /** chi nhánh đang xem; `null` = ADMIN xem mọi chi nhánh */
-  branchId: z.number().nullable(),
+  /** chi nhánh đang xem — màn hình bếp luôn thuộc ĐÚNG MỘT chi nhánh (xem `KitchenService.scope`) */
+  branchId: z.number(),
 })
 export type KitchenSnapshotType = z.infer<typeof KitchenSnapshotSchema>
 

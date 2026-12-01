@@ -35,6 +35,8 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
   let skuId: number
   let secondSkuId: number
   let staffUserId: number
+  let branchAdminToken: string
+  let branchAdminUserId: number
 
   const createdOrderIds: number[] = []
   const createdPaymentIds: number[] = []
@@ -43,6 +45,7 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
   const api = () => request(app.getHttpServer())
   const auth = () => ({ Authorization: `Bearer ${token}` })
   const asStaff = () => ({ Authorization: `Bearer ${staffToken}` })
+  const asBranchAdmin = () => ({ Authorization: `Bearer ${branchAdminToken}` })
 
   const stamp = Date.now().toString().slice(-6)
 
@@ -102,6 +105,30 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
 
     const staffLogin = await api().post('/auth/login').send({ email: staffEmail, password: '123456' }).expect(201)
     staffToken = staffLogin.body.accessToken
+
+    // ADMIN CÓ chi nhánh: tài khoản của chuỗi nhưng được giao đứng một chi nhánh. Màn hình bếp của
+    // người này phải là bếp A, không phải cả chuỗi — đó là yêu cầu "đăng nhập ở chi nhánh nào chỉ
+    // biết chi nhánh đó".
+    const adminRole = await prisma.role.findFirst({ where: { name: 'ADMIN' } })
+    const branchAdminEmail = `e2e-kds-branch-admin-${stamp}@example.com`
+    const createdBranchAdmin = await prisma.user.create({
+      data: {
+        email: branchAdminEmail,
+        password: await hashing.hashPassword('123456'),
+        name: 'Quản lý chi nhánh A',
+        status: 'ACTIVE',
+        branchId: branchA.id,
+        roleId: adminRole!.id,
+      },
+      select: { id: true },
+    })
+    branchAdminUserId = createdBranchAdmin.id
+
+    const branchAdminLogin = await api()
+      .post('/auth/login')
+      .send({ email: branchAdminEmail, password: '123456' })
+      .expect(201)
+    branchAdminToken = branchAdminLogin.body.accessToken
   }, 120_000)
 
   afterAll(async () => {
@@ -112,16 +139,16 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
     if (createdPaymentIds.length) {
       await prisma.payment.deleteMany({ where: { id: { in: createdPaymentIds } } })
     }
-    if (staffUserId) {
+    for (const userId of [staffUserId, branchAdminUserId].filter(Boolean)) {
       // Audit của lượt chạy này trỏ tới nhân viên (khoá ngoại NoAction) nên có thể không xoá được;
       // khi đó tắt hoạt động là đủ để nó không lọt vào con số của quản lý.
       const stillActive = await prisma.user
-        .update({ where: { id: staffUserId }, data: { status: 'INACTIVE' }, select: { id: true } })
+        .update({ where: { id: userId }, data: { status: 'INACTIVE' }, select: { id: true } })
         .catch(() => null)
       if (stillActive) {
-        await prisma.user.delete({ where: { id: staffUserId } }).catch(() => null)
+        await prisma.user.delete({ where: { id: userId } }).catch(() => null)
       }
-      await prisma.user.delete({ where: { id: staffUserId } }).catch(() => null)
+      await prisma.user.delete({ where: { id: userId } }).catch(() => null)
     }
     if (branchIds.length) await removeBranches(prisma, branchIds)
     await app.close()
@@ -368,12 +395,23 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
     expect(idsA).not.toContain(orderB.items[0].id)
     expect(onlyA.branchId).toBe(branchA.id)
 
-    // ADMIN không truyền branchId -> thấy cả hai
-    const all = await api().get('/kitchen/items').set(auth()).expect(200)
-    const allIds = (all.body.data.items as { id: number }[]).map((item) => item.id)
-    expect(allIds).toContain(orderA.items[0].id)
-    expect(allIds).toContain(orderB.items[0].id)
-    expect(all.body.data.branchId).toBeNull()
+    // ADMIN của chuỗi (KHÔNG gắn chi nhánh) không truyền branchId -> 400, không phải "mọi chi nhánh".
+    // Trước đây rơi về toàn hệ thống: bếp của hai quán trộn thành một hàng đợi, món ra nhầm quán.
+    const noBranch = await api().get('/kitchen/items').set(auth()).expect(400)
+    expect(noBranch.body.message).toBe('Error.BranchRequired')
+
+    // ADMIN chọn B -> chỉ món của B, không lẫn món của A
+    const adminB = await snapshotOf(branchB.id)
+    expect(adminB.branchId).toBe(branchB.id)
+    const adminIds = adminB.items.map((item) => item.id)
+    expect(adminIds).toContain(orderB.items[0].id)
+    expect(adminIds).not.toContain(orderA.items[0].id)
+
+    // ADMIN CÓ gắn chi nhánh A: đăng nhập ở A thì chỉ biết A, kể cả khi xin B
+    const adminAskB = await api().get(`/kitchen/items?branchId=${branchB.id}`).set(asBranchAdmin()).expect(200)
+    expect(adminAskB.body.data.branchId).toBe(branchA.id)
+    const adminOwnIds = (adminAskB.body.data.items as { id: number }[]).map((item) => item.id)
+    expect(adminOwnIds).not.toContain(orderB.items[0].id)
 
     // STAFF A xin B -> bị ép về A (không lộ món chi nhánh khác)
     const staffAskB = await api().get(`/kitchen/items?branchId=${branchB.id}`).set(asStaff()).expect(200)
@@ -392,6 +430,41 @@ describe('Màn hình bếp: gửi bếp, trạng thái, huỷ món, snapshot (e2
     // STAFF A gửi bếp đơn của B -> không tìm thấy đơn
     const staffSendB = await api().post(`/kitchen/orders/${orderB.id}/send`).set(asStaff()).send({})
     expect(staffSendB.status).toBe(404)
+  })
+
+  /**
+   * Socket là đường thứ hai vào cùng dữ liệu, và trước đây nó không lọc chi nhánh: snapshot thì ép
+   * về chi nhánh mình, còn `join-room` chỉ kiểm tiền tố `branch:` — STAFF chi nhánh A emit
+   * `join-room { roomId: 'branch:<B>' }` là nhận món của bếp B theo thời gian thực.
+   */
+  it('socket: không vào được room chi nhánh khác, ADMIN thì được', async () => {
+    const makeSocket = (data: { userId?: number; roleName?: string }) =>
+      ({ data, join: jest.fn(), emit: jest.fn() }) as any
+
+    const admin = await prisma.user.findUnique({ where: { email: 'admin@order.com' }, select: { id: true } })
+
+    // chi nhánh của mình: vào được
+    const ownStaff = makeSocket({ userId: staffUserId, roleName: 'STAFF' })
+    await gateway.handleJoinRoom({ roomId: `branch:${branchA.id}` }, ownStaff)
+    expect(ownStaff.join).toHaveBeenCalledWith(`branch:${branchA.id}`)
+
+    // chi nhánh khác: chặn
+    const crossStaff = makeSocket({ userId: staffUserId, roleName: 'STAFF' })
+    await expect(gateway.handleJoinRoom({ roomId: `branch:${branchB.id}` }, crossStaff)).rejects.toMatchObject({
+      message: 'Error.PermissionDenied',
+    })
+    expect(crossStaff.join).not.toHaveBeenCalled()
+
+    // ADMIN cấp tổng: mọi chi nhánh
+    const adminSocket = makeSocket({ userId: admin!.id, roleName: 'ADMIN' })
+    await gateway.handleJoinRoom({ roomId: `branch:${branchB.id}` }, adminSocket)
+    expect(adminSocket.join).toHaveBeenCalledWith(`branch:${branchB.id}`)
+
+    // tên room không phải chi nhánh: chặn
+    const weird = makeSocket({ userId: staffUserId, roleName: 'STAFF' })
+    await expect(gateway.handleJoinRoom({ roomId: 'branch:abc' }, weird)).rejects.toMatchObject({
+      message: 'Error.RoomNotAllowed',
+    })
   })
 
   it('sự kiện phát đúng room chi nhánh với payload đúng hình dạng snapshot', async () => {
