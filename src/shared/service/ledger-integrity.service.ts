@@ -78,7 +78,12 @@ export class LedgerIntegrityService {
     >`
       SELECT p.id, p.amount, p.method, p."paidAt", p."branchId", p."orderId"
       FROM "Payment" p
+      JOIN "Branch" b ON b.id = p."branchId"
       WHERE p.status = 'SUCCESS'
+        -- Bỏ qua chi nhánh ĐÃ TẮT: đó là chi nhánh do test E2E tạo rồi dọn (removeBranches tắt
+        -- thay vì xoá khi còn khoá ngoại). Rác của test không phải việc của người trực ca: báo động
+        -- sai làm người ta quen với cảnh báo đỏ, và cảnh báo thật sau đó bị bỏ qua.
+        AND b."isActive" = true
         AND NOT EXISTS (
           SELECT 1 FROM "LedgerEntry" e
           WHERE e."refId" = p.id

@@ -74,7 +74,10 @@ describe('Tách hoá đơn (e2e)', () => {
     // kế hoạch tách trỏ tới khách, nên xoá theo DANH SÁCH KHÁCH đã tạo (không phải theo id đã lưu:
     // một ca fail giữa đường vẫn còn kế hoạch mồ côi, và FK sẽ chặn bước xoá khách).
     if (createdGuestIds.length) {
-      const splits = await prisma.orderSplit.findMany({ where: { guestId: { in: createdGuestIds } }, select: { id: true } })
+      const splits = await prisma.orderSplit.findMany({
+        where: { guestId: { in: createdGuestIds } },
+        select: { id: true },
+      })
       if (splits.length) {
         const splitIds = splits.map((split) => split.id)
         await prisma.orderSplitPart.deleteMany({ where: { splitId: { in: splitIds } } })
@@ -84,6 +87,19 @@ describe('Tách hoá đơn (e2e)', () => {
     if (createdOrderIds.length) {
       await prisma.productSKUSnapshot.deleteMany({ where: { orderId: { in: createdOrderIds } } })
       await prisma.order.deleteMany({ where: { id: { in: createdOrderIds } } })
+    }
+    /**
+     * Xoá THEO CHI NHÁNH, không chỉ theo `createdPaymentIds`.
+     *
+     * Luồng tách hoá đơn tự tạo thêm payment CASH/SUCCESS trong `OrderSplitRepo.payPart` — những id
+     * đó không nằm trong `createdPaymentIds` của test. Xoá đơn trước rồi chỉ xoá payment đã ghi id
+     * để lại đúng loại rác đã gặp: payment SUCCESS, `orderId` bị `SetNull`, không đơn nào trỏ tới,
+     * và hiện lên cảnh báo "đã thu tiền nhưng chưa ghi sổ" trên trang Sổ cái của admin.
+     *
+     * Chi nhánh ở đây là chi nhánh do CHÍNH test tạo, nên xoá mọi payment của nó là an toàn.
+     */
+    if (branchId) {
+      await prisma.payment.deleteMany({ where: { branchId } })
     }
     if (createdPaymentIds.length) await prisma.payment.deleteMany({ where: { id: { in: createdPaymentIds } } })
     if (createdGuestIds.length) await prisma.guest.deleteMany({ where: { id: { in: createdGuestIds } } })
@@ -267,9 +283,9 @@ describe('Tách hoá đơn (e2e)', () => {
     // để in lại phiếu của từng phần sau khi bàn đã trả tiền.
     const settled = await api().get(`/order-splits/guest/${guest.id}`).set(auth()).expect(200)
     expect(settled.body.split.status).toBe('COMPLETED')
-    expect(
-      settled.body.split.parts.filter((part: { status: string }) => part.status === 'PAID'),
-    ).toHaveLength(settled.body.split.partCount)
+    expect(settled.body.split.parts.filter((part: { status: string }) => part.status === 'PAID')).toHaveLength(
+      settled.body.split.partCount,
+    )
   })
 
   it('thu một phần hai lần: lần sau 409, không sinh thêm tiền và không sinh thêm bút toán', async () => {
@@ -343,9 +359,7 @@ describe('Tách hoá đơn (e2e)', () => {
 
     expect(res.body.parts).toHaveLength(2)
     // phần 1 chỉ có 1 bia; phần cuối nhận 2 bia còn lại + 2 phở
-    expect(res.body.parts[0].allocations[0].lines).toEqual([
-      expect.objectContaining({ itemId: beer.id, quantity: 1 }),
-    ])
+    expect(res.body.parts[0].allocations[0].lines).toEqual([expect.objectContaining({ itemId: beer.id, quantity: 1 })])
     const partsTotal = res.body.parts.reduce((sum: number, part: { amount: number }) => sum + part.amount, 0)
     expect(partsTotal).toBe(billTotal)
   })
@@ -372,7 +386,10 @@ describe('Tách hoá đơn (e2e)', () => {
     await makeMixedBill(guest.id)
     const split = await createSplit({ guestId: guest.id, mode: 'BY_GUESTS', partCount: 3 }).expect(201)
 
-    const res = await api().get('/order-splits/guest/' + guest.id).set(auth()).expect(200)
+    const res = await api()
+      .get('/order-splits/guest/' + guest.id)
+      .set(auth())
+      .expect(200)
     // thiếu `parts` là màn hình không có nút nào để bấm — lỗi này đã lọt qua e2e một lần, chỉ lộ ra
     // ở lượt bấm thật, nên phải ghim bằng đúng hình dạng màn hình cần
     expect(res.body.split.id).toBe(split.body.id)
@@ -382,7 +399,10 @@ describe('Tách hoá đơn (e2e)', () => {
     // khách không có kế hoạch tách: null, không phải lỗi
     const other = await makeGuest()
     await makeMixedBill(other.id)
-    const none = await api().get('/order-splits/guest/' + other.id).set(auth()).expect(200)
+    const none = await api()
+      .get('/order-splits/guest/' + other.id)
+      .set(auth())
+      .expect(200)
     expect(none.body.split).toBe(null)
   })
 

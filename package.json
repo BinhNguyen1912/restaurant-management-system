@@ -39,7 +39,9 @@
     "db:dump": "npx ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/dump-data.ts",
     "data:vn": "ts-node -r tsconfig-paths/register src/scripts/data/init-vietnam-data.ts",
     "tables:repair-sessions": "ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/repair-table-sessions.ts",
-    "tables:repair-sessions:prod": "node dist/scripts/ScriptOfSystem/repair-table-sessions.js"
+    "tables:repair-sessions:prod": "node dist/scripts/ScriptOfSystem/repair-table-sessions.js",
+    "ledger:cleanup-orphans": "ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/cleanup-orphan-payments.ts",
+    "ledger:cleanup-orphans:prod": "node dist/scripts/ScriptOfSystem/cleanup-orphan-payments.js"
   },
   "dependencies": {
     "@keyv/redis": "^2.8.5",
