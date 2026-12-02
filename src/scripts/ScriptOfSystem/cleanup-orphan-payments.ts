@@ -53,6 +53,27 @@ async function main() {
     ORDER BY p.id
   `
 
+  /**
+   * Chi nhánh TEST còn `isActive = true` (suite chết giữa đường nên afterAll không tắt).
+   *
+   * Nhận diện bằng tên do e2e sinh (`Nhà hàng tách bill <timestamp>`) — KHÔNG đoán theo "không có
+   * đơn": một chi nhánh thật vừa tạo cũng chưa có đơn, tắt nó là làm mất chi nhánh của khách hàng.
+   */
+  const testBranches = await prisma.$queryRaw<{ id: number; name: string }[]>`
+    SELECT b.id, b.name
+    FROM "Branch" b
+    WHERE b."isActive" = true
+      AND b.name LIKE 'Nhà hàng tách bill %'
+      AND NOT EXISTS (SELECT 1 FROM "Order" o WHERE o."branchId" = b.id)
+      AND NOT EXISTS (SELECT 1 FROM "Reservation" r WHERE r."branchId" = b.id)
+    ORDER BY b.id
+  `
+
+  if (testBranches.length) {
+    console.log(`Chi nhánh test còn bật: ${testBranches.length}`)
+    for (const branch of testBranches) console.log(`  #${branch.id}  ${branch.name}`)
+  }
+
   console.log(`Payment mồ côi ở chi nhánh đã tắt: ${rows.length}`)
   for (const row of rows) {
     console.log(`  #${row.id}  ${Number(row.amount)}  ${row.paidAt?.toISOString() ?? '—'}  branch ${row.branchId}`)
@@ -62,6 +83,11 @@ async function main() {
     console.log('\nChỉ đọc. Thêm --apply để xoá.')
     return
   }
+
+  for (const branch of testBranches) {
+    await prisma.branch.update({ where: { id: branch.id }, data: { isActive: false } })
+  }
+  if (testBranches.length) console.log(`Đã tắt ${testBranches.length} chi nhánh test.`)
 
   const ids = rows.map((row) => row.id)
   if (ids.length) {
