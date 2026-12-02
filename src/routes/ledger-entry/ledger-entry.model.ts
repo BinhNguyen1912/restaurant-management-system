@@ -99,6 +99,17 @@ export const LedgerIntegrityResSchema = z.object({
   unbalancedEntries: z.number(),
   staleDrafts: z.number(),
   paidPaymentsWithoutEntry: z.number(),
+  /** Danh sách tiền đã thu nhưng sổ chưa ghi — để bấm vào đúng khoản cần xử lý */
+  unpostedPayments: z.array(
+    z.object({
+      id: z.number(),
+      amount: moneyOutputSchema,
+      method: z.string().nullable(),
+      paidAt: z.coerce.date().nullable(),
+      branchId: z.number(),
+      orderId: z.number().nullable(),
+    }),
+  ),
   checkedAt: z.date(),
 })
 

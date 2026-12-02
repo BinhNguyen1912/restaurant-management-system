@@ -9,6 +9,21 @@ export type LedgerIntegrityReport = {
   staleDrafts: number
   /** payment đã SUCCESS nhưng chưa có bút toán nào */
   paidPaymentsWithoutEntry: number
+  /**
+   * Chính những payment đó, tối đa 50 dòng mới nhất.
+   *
+   * Vì sao kèm danh sách: con số "7 payment chưa ghi sổ" không cho biết là 7 khoản NÀO, nên người
+   * trực không có cách nào sửa. Đây là cùng nguyên tắc với cảnh báo tồn kho thấp — phải bấm được
+   * tới đúng dòng dữ liệu.
+   */
+  unpostedPayments: {
+    id: number
+    amount: number
+    method: string | null
+    paidAt: Date | null
+    branchId: number
+    orderId: number | null
+  }[]
 }
 
 const STALE_DRAFT_MINUTES = 5
@@ -43,8 +58,25 @@ export class LedgerIntegrityService {
         AND "createdAt" < now() - (${STALE_DRAFT_MINUTES} * interval '1 minute')
     `
 
-    const [missingEntries] = await this.prismaService.$queryRaw<{ count: number }[]>`
-      SELECT count(*)::int AS count
+    /**
+     * Danh sách tiền đã thu mà sổ chưa ghi, kèm thông tin để người dùng TÌM RA nó.
+     *
+     * Chỉ trả con số là bắt người trực phải tự dò trong hàng nghìn payment — cùng lý do với các
+     * cảnh báo khác trong hệ thống: một con số không có đường dẫn tới dòng dữ liệu thì không ai
+     * xử lý được. `orderId` có thể null (payment không gắn đơn), nên trả cả `branchId`, `paidAt`,
+     * `method` và `transactionId` để đối chiếu với sao kê.
+     */
+    const missingEntries = await this.prismaService.$queryRaw<
+      {
+        id: number
+        amount: unknown
+        method: string | null
+        paidAt: Date | null
+        branchId: number
+        orderId: number | null
+      }[]
+    >`
+      SELECT p.id, p.amount, p.method, p."paidAt", p."branchId", p."orderId"
       FROM "Payment" p
       WHERE p.status = 'SUCCESS'
         AND NOT EXISTS (
@@ -53,13 +85,23 @@ export class LedgerIntegrityService {
             AND e."refType" IN ('ORDER_PAID_CASH', 'ORDER_PAID_VNPAY', 'RESERVATION_DEPOSIT')
             AND e.status = 'POSTED'
         )
+      ORDER BY p."paidAt" DESC NULLS LAST, p.id DESC
+      LIMIT 50
     `
 
     const report: LedgerIntegrityReport = {
       ok: false,
       unbalancedEntries: Number(unbalanced?.count ?? 0),
       staleDrafts: Number(staleDrafts?.count ?? 0),
-      paidPaymentsWithoutEntry: Number(missingEntries?.count ?? 0),
+      paidPaymentsWithoutEntry: missingEntries.length,
+      unpostedPayments: missingEntries.map((row) => ({
+        id: row.id,
+        amount: Number(row.amount),
+        method: row.method,
+        paidAt: row.paidAt,
+        branchId: row.branchId,
+        orderId: row.orderId,
+      })),
     }
 
     return {
