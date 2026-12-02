@@ -1,4 +1,5 @@
 import { resolveBranchId } from '@/shared/service/branch.resolver'
+import { assertOpenSessionConsistent } from '@/routes/table-node/table-node.open-session'
 import { TableNodeDetailResDTO } from '@/routes/table-node/table-node.dtos'
 import {
   GetListTableNodeResType,
@@ -33,6 +34,12 @@ export class TableNodeRepo {
     data: UpdateTableNodeBodyType & { updatedById: number },
     branchId?: number,
   ): Promise<TableNodeResType> {
+    /**
+     * Đặt `status = OCCUPIED` mà không mở phiên (`openedAt`) là tạo bàn "đang mở" mà khách không
+     * quét QR được và nhân viên cũng không mở/đóng lại được. Từ chối ngay ở đây thay vì để DB
+     * lệch rồi phải sửa tay.
+     */
+    assertOpenSessionConsistent({ status: data.status })
     const scope = branchId ? { branchId } : {}
     if (data.changeToken) {
       const token = randomId()
