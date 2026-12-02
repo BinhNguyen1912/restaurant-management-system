@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common'
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common'
 
 import { branchRoom, WS_EVENTS } from '@/shared/constants/others.constant'
 import { roleName } from '@/shared/constants/role.constant'
@@ -8,6 +8,7 @@ import { AccessTokenPayload } from '@/shared/types/jwt.types'
 import { AppGateway } from '@/webSockets/app.gateway'
 import {
   KitchenItemStatusType,
+  KitchenItemType,
   KitchenQueryType,
   SendToKitchenType,
   UpdateKitchenItemStatusType,
@@ -23,6 +24,8 @@ import { KitchenRepo } from '@/routes/kitchen/kitchen.repo'
  */
 @Injectable()
 export class KitchenService {
+  private readonly logger = new Logger(KitchenService.name)
+
   constructor(
     private readonly kitchenRepo: KitchenRepo,
     private readonly prismaService: PrismaService,
@@ -105,11 +108,32 @@ export class KitchenService {
     // Bấm hai lần / hai máy cùng bấm: trạng thái không đổi thì không phát lại, để màn hình kia
     // không nhảy số đếm hai lần.
     if (result.changed) {
-      this.emit(result.branchId, WS_EVENTS.KITCHEN_ITEM_STATUS, {
-        orderId: result.item.orderId,
-        branchId: result.branchId,
-        item: result.item,
-      })
+      try {
+        this.emit(result.branchId, WS_EVENTS.KITCHEN_ITEM_STATUS, {
+          orderId: result.item.orderId,
+          branchId: result.branchId,
+          item: result.item,
+        })
+
+        /**
+         * Báo về màn hình KHÁCH.
+         *
+         * Trước đây bếp bấm "đang làm"/"xong" chỉ phát cho room chi nhánh (màn hình bếp), nên khách
+         * ngồi nhìn trang đơn của mình thấy trạng thái đứng im — đúng lỗi "cập nhật trạng thái ở page
+         * order chưa được đồng bộ". Khách nghe `order-status-updated` trên socket của chính họ rồi
+         * tải lại danh sách đơn.
+         *
+         * Không đổi `Order.status` ở đây: trạng thái bếp là của TỪNG MÓN; đơn chỉ chuyển
+         * PREPARING/READY khi nghiệp vụ đơn quyết định. Thông báo nói rõ món nào, tránh để khách
+         * hiểu cả đơn đã xong.
+         */
+        await this.notifyGuestKitchenStatus(result.guestId, result.item)
+      } catch (error: unknown) {
+        this.logger.error(
+          `Không thông báo được trạng thái bếp cho món #${result.item.id}`,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
     }
 
     return { message: 'Đã cập nhật trạng thái bếp', data: result.item }
@@ -135,12 +159,20 @@ export class KitchenService {
       actorRole,
     })
 
-    this.emit(result.branchId, WS_EVENTS.KITCHEN_ITEMS_SENT, {
-      orderId: result.order.id,
-      branchId: result.branchId,
-      items: result.items,
-      sentAt: result.sentAt,
-    })
+    // Món đã được lưu gửi bếp; lỗi thông báo không được biến thành lỗi của thao tác.
+    try {
+      this.emit(result.branchId, WS_EVENTS.KITCHEN_ITEMS_SENT, {
+        orderId: result.order.id,
+        branchId: result.branchId,
+        items: result.items,
+        sentAt: result.sentAt,
+      })
+    } catch (error: unknown) {
+      this.logger.error(
+        `Không thông báo được đơn #${result.order.id} đã gửi bếp`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
 
     return {
       message: 'Đã gửi bếp',
@@ -161,6 +193,37 @@ export class KitchenService {
           })),
         },
       },
+    }
+  }
+
+  /**
+   * Phát trạng thái MỘT MÓN về socket của khách đang ngồi bàn đó.
+   *
+   * Một khách có thể mở nhiều thiết bị (điện thoại + tablet của bàn): gửi cho TẤT CẢ socket của
+   * guest đó, không chỉ bản ghi đầu tiên — nếu không, thiết bị đang nhìn lại là thiết bị không
+   * được cập nhật.
+   *
+   * Lỗi ở đây không được làm hỏng thao tác của bếp: bếp đã ghi DB xong; thông báo chỉ là tiện ích.
+   */
+  private async notifyGuestKitchenStatus(guestId: number | null, item: KitchenItemType): Promise<void> {
+    if (!guestId) return
+    const sockets = await this.prismaService.socket.findMany({
+      where: { guestId },
+      select: { socketId: true },
+    })
+    if (sockets.length === 0) return
+
+    const statusLabel =
+      item.kitchenStatus === 'READY' ? 'đã xong' : item.kitchenStatus === 'COOKING' ? 'đang được làm' : 'đang chờ'
+    const payload = {
+      message: `Món ${item.productName} ${statusLabel}`,
+      orderId: item.orderId,
+      itemId: item.id,
+      kitchenStatus: item.kitchenStatus,
+      timestamp: new Date().toISOString(),
+    }
+    for (const socket of sockets) {
+      this.appGateway.server?.to(socket.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, payload)
     }
   }
 

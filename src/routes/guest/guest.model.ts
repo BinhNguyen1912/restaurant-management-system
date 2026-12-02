@@ -38,6 +38,13 @@ export const guestOrderItemSchema = z.object({
   /** huỷ món tại dòng: khách phải thấy món đã huỷ chứ không thấy nó biến mất khỏi đơn */
   voidedAt: z.coerce.date().nullable().optional(),
   voidReason: z.string().nullable().optional(),
+  /**
+   * Trạng thái món ở bếp. Khai ở đây là BẮT BUỘC, không phải tuỳ chọn cho đẹp:
+   * `@ZodSerializerDto` lọc response theo đúng schema này, nên trường không khai là bị bỏ im lặng —
+   * trang đơn của khách nhận `undefined` và không bao giờ hiện được "đang làm / đã xong".
+   */
+  kitchenStatus: z.enum(['PENDING', 'COOKING', 'READY']).nullable().optional(),
+  sentToKitchenAt: z.coerce.date().nullable().optional(),
 })
 
 export const guestOrderSchema = z.object({

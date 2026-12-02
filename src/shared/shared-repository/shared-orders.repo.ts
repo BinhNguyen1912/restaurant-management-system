@@ -27,7 +27,7 @@ import { InjectQueue } from '@nestjs/bullmq'
 import { BadRequestException, ConflictException } from '@nestjs/common'
 import { Queue } from 'bullmq'
 import { TableNodeType } from '../models/shared-tableNode.model'
-import { Prisma, PrismaClient } from '@prisma/client'
+import { KitchenItemStatus, Prisma, PrismaClient } from '@prisma/client'
 type PrismaTransaction = Prisma.TransactionClient
 
 /**
@@ -526,10 +526,11 @@ export class SharedOrdersRepo {
   }): Promise<OrderResType> {
     /** Phần đã trừ trên Redis — phải trả lại nếu transaction không commit (xem catch bên dưới). */
     let deductedForRevert: { ingredientId: number; quantity: number }[] = []
+    let orderResult: { order: OrderResType; branchId: number }
     try {
       const checkAndDeductStock = await this.validateIngredientByLuaBeforeCreateOrder(orderItems)
       deductedForRevert = checkAndDeductStock.deducted ?? []
-      return await this.prismaService.$transaction(async (tx) => {
+      orderResult = await this.prismaService.$transaction(async (tx) => {
         const guest = await tx.guest.findUnique({
           where: {
             id: Number(guestId),
@@ -697,6 +698,26 @@ export class SharedOrdersRepo {
 
         this.appGateway.server.to(ManagerRoom).emit(WS_EVENTS.NEW_ORDER, order)
 
+        /**
+         * Khách xác nhận đặt món ⇒ món vào bếp NGAY.
+         *
+         * Trước đây `sentToKitchenAt` chỉ được đặt khi nhân viên bấm "Gửi bếp" ở màn đơn, nên đơn
+         * tự phục vụ của khách nằm chờ ở trạng thái PENDING vô hạn: bếp không thấy gì, khách lại
+         * thấy "đã đặt món" — hai màn hình nói hai chuyện khác nhau.
+         *
+         * Đặt trong CÙNG transaction với việc tạo dòng món: hoặc đơn vào bếp trọn vẹn, hoặc không
+         * có đơn nào. Ghi sau khi commit thì một lỗi DB giữa hai bước để lại đơn mồ côi mà bếp
+         * không bao giờ biết.
+         *
+         * Trả về các dòng đã đặt giờ gửi bếp để phát sự kiện SAU khi commit (socket không được nhận
+         * sự kiện của một transaction còn có thể rollback).
+         */
+        const kitchenSentAt = new Date()
+        await tx.productSKUSnapshot.updateMany({
+          where: { orderId: order.id, sentToKitchenAt: null, voidedAt: null },
+          data: { sentToKitchenAt: kitchenSentAt, kitchenStatus: KitchenItemStatus.PENDING },
+        })
+
         const socketRecord = await this.prismaService.socket.findFirst({
           where: {
             guestId: guestId,
@@ -705,7 +726,7 @@ export class SharedOrdersRepo {
 
         if (socketRecord) {
           this.appGateway.server.to(socketRecord.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, {
-            message: 'Đơn hàng đã được tạo thành công',
+            message: 'Đơn hàng đã được gửi xuống bếp',
             orderId: order.id,
             status: order.status,
             createdAt: order.createdAt,
@@ -713,14 +734,86 @@ export class SharedOrdersRepo {
           })
         }
 
-        return toMoneyNumbers(order)
+        return {
+          order: toMoneyNumbers(order) as OrderResType,
+          branchId: table.branchId,
+        }
       })
     } catch (error) {
-      // Tồn kho đã bị trừ trên Redis TRƯỚC transaction. Mọi lỗi sau đó (bàn vừa bị đặt, SKU ẩn,
-      // voucher sai, lỗi DB) trước đây chỉ log rồi ném ra ⇒ kho mất hàng mà không có đơn nào.
+      // Chỉ hoàn kho khi transaction KHÔNG commit; lỗi thông báo sau commit không được vào đây.
       await this.revertDeductedStock(deductedForRevert)
       throw error
     }
+
+    // Snapshot bếp là nguồn sự thật. Đọc/phát thông báo thất bại không huỷ đơn đã commit.
+    try {
+      await this.emitKitchenItemsSent(orderResult.branchId, orderResult.order.id)
+    } catch (error: unknown) {
+      console.error(
+        `[kitchen] Không thông báo được đơn #${orderResult.order.id} đã gửi bếp`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    return orderResult.order
+  }
+
+  /**
+   * Phát cho màn hình bếp biết một đơn vừa có món gửi xuống.
+   *
+   * Viết ở đây (không gọi `KitchenService`) vì repo đơn không được phụ thuộc ngược lên tầng
+   * service của module khác — và vì thứ cần phát chỉ là một sự kiện, không phải quyết định
+   * nghiệp vụ.
+   *
+   * `appGateway.server` có thể chưa có (test không mở cổng, tiến trình CLI): nuốt lỗi phát sự kiện,
+   * vì sự kiện chỉ là gợi ý — màn hình bếp mở lên vẫn lấy snapshot đầy đủ.
+   */
+  private async emitKitchenItemsSent(branchId: number, orderId: number): Promise<void> {
+    const rows = await this.prismaService.productSKUSnapshot.findMany({
+      where: { orderId, sentToKitchenAt: { not: null }, voidedAt: null },
+      select: {
+        id: true,
+        orderId: true,
+        productName: true,
+        skuValue: true,
+        quantity: true,
+        kitchenStatus: true,
+        sentToKitchenAt: true,
+        order: {
+          select: {
+            id: true,
+            status: true,
+            branchId: true,
+            tableNode: { select: { name: true } },
+            guest: { select: { name: true } },
+          },
+        },
+      },
+    })
+    if (rows.length === 0) return
+
+    const first = rows[0]
+    const orderRow = first.order
+    if (!orderRow) return
+    const items = rows.map((row) => ({
+      id: row.id,
+      orderId: row.orderId ?? orderRow.id,
+      orderStatus: orderRow.status,
+      branchId: orderRow.branchId,
+      tableName: orderRow.tableNode?.name ?? null,
+      guestName: orderRow.guest?.name ?? null,
+      productName: row.productName,
+      skuValue: row.skuValue,
+      quantity: row.quantity,
+      kitchenStatus: row.kitchenStatus,
+      sentToKitchenAt: row.sentToKitchenAt,
+    }))
+
+    this.appGateway.server?.to(branchRoom(branchId)).emit(WS_EVENTS.KITCHEN_ITEMS_SENT, {
+      orderId,
+      branchId,
+      items,
+      sentAt: first.sentToKitchenAt,
+    })
   }
   // async CreateOrdersForUser({
   //   userId,

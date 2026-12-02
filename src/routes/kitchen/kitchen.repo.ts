@@ -25,6 +25,7 @@ const KITCHEN_ITEM_SELECT = {
       id: true,
       status: true,
       branchId: true,
+      guestId: true,
       tableNode: { select: { name: true } },
       guest: { select: { name: true } },
     },
@@ -111,7 +112,14 @@ export class KitchenRepo {
     branchId?: number
     actorId: number
     actorRole?: string | null
-  }): Promise<{ item: KitchenItemType; branchId: number; changed: boolean; before?: KitchenItemStatus }> {
+  }): Promise<{
+    item: KitchenItemType
+    branchId: number
+    changed: boolean
+    before?: KitchenItemStatus
+    /** khách của đơn — cần để báo trạng thái món về màn hình khách */
+    guestId: number | null
+  }> {
     return this.prismaService.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<{ id: number }[]>`
         SELECT "id" FROM "ProductSKUSnapshot" WHERE "id" = ${itemId} FOR UPDATE
@@ -142,7 +150,7 @@ export class KitchenRepo {
       if (current === status) {
         // Bấm hai lần (hoặc hai máy bấm cùng lúc) là chuyện thường ở bếp: trả nguyên trạng, không
         // ghi audit trùng, không phát sự kiện làm màn hình kia nhấp nháy.
-        return { item, branchId: item.branchId, changed: false }
+        return { item, branchId: item.branchId, changed: false, guestId: row.order?.guestId ?? null }
       }
       if (KITCHEN_FLOW.indexOf(status) < KITCHEN_FLOW.indexOf(current)) {
         throw new BadRequestException('Error.KitchenStatusCannotGoBack')
@@ -172,6 +180,7 @@ export class KitchenRepo {
         branchId: item.branchId,
         changed: true,
         before: current,
+        guestId: row.order?.guestId ?? null,
       }
     })
   }
