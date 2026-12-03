@@ -102,7 +102,7 @@ Màn hình ghi trong `restaurant-management-system-FE/src/app/manage/…` (gọi
 | Năng lực | Trạng thái | Bằng chứng |
 |---|---|---|
 | Vai trò + quyền theo từng module, chặn theo bước | có | `src/routes/role/`, `permission/`; `src/scripts/ScriptOfSystem/create-permissions.ts` |
-| Nhiều chi nhánh, dữ liệu lọc theo phạm vi người đăng nhập | có | `src/shared/service/branch.resolver.ts`; `branch.controller.ts` |
+| Nhiều chi nhánh, dữ liệu lọc theo phạm vi người đăng nhập | có | `src/shared/service/branch.resolver.ts`; `branch.controller.ts`. Người không phải ADMIN bị ép về chi nhánh của tài khoản trên: bàn, đơn, bếp, đặt bàn, ca & két, kiểm kê, báo cáo, sổ quỹ/sổ cái, và danh sách khách hàng. **Thực đơn (sản phẩm/danh mục), nguyên liệu, nhà cung cấp, đơn mua và voucher dùng chung toàn hệ thống** — chưa có chi nhánh trong mô hình, không phải lỗi phân quyền |
 | Đăng nhập, 2FA, OTP, ghi lần đăng nhập sai | có | `src/routes/auth/auth.controller.ts`; `model LoginAttempt` |
 | Nhật ký thao tác (ai làm gì, trước/sau) | có | `model AuditLog`; `src/shared/service/audit-log.service.ts`; FE `manage/audit-logs` |
 | Nhắc việc nội bộ định kỳ, giao theo vai trò | có | `src/routes/reminders/reminders.controller.ts`; FE `manage/reminders` |

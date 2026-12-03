@@ -115,7 +115,7 @@ export class CustomerService {
 
   async list(query: CustomerListQueryType, actor: AccessTokenPayload) {
     const branchId = await this.scopeBranch(query, actor)
-    const [rows, totalItems] = await this.repo.list(query)
+    const [rows, totalItems] = await this.repo.list(query, branchId)
     const ids = rows.map((row) => row.id)
     // Điểm là con số của KHÁCH (mọi chi nhánh), không cắt theo chi nhánh như tiền — một khách chỉ
     // có một số dư, đổi ở chi nhánh nào cũng trừ đúng số đó.

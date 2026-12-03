@@ -19,7 +19,7 @@ type Db = Prisma.TransactionClient | PrismaService
 export class CustomerRepo {
   constructor(private readonly prismaService: PrismaService) {}
 
-  private buildWhere(query: CustomerListQueryType): Prisma.CustomerWhereInput {
+  private buildWhere(query: CustomerListQueryType, branchId?: number): Prisma.CustomerWhereInput {
     const where: Prisma.CustomerWhereInput = { deletedAt: null }
     if (query.search) {
       // SĐT trong DB đã chuẩn hoá nên phải chuẩn hoá cả từ khoá; `raw` để tìm được cả khi khách
@@ -30,11 +30,29 @@ export class CustomerRepo {
         ...(digits ? [{ phone: { contains: digits } }] : []),
       ]
     }
+    /**
+     * Cắt danh sách theo chi nhánh, bằng đơn HOẶC đặt bàn của khách ở chi nhánh đó.
+     *
+     * `some` chứ không `every`: khách mới chưa có đơn nào vẫn phải hiện (nhân viên cần tạo hồ sơ
+     * cho khách vừa tới), và khách quen cả hai chi nhánh vẫn phải hiện ở cả hai. Điều kiện phải nằm
+     * ở `AND` để không đè lên `OR` của ô tìm kiếm.
+     */
+    if (branchId !== undefined) {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+        {
+          OR: [
+            { orders: { some: { branchId, deletedAt: null } } },
+            { reservations: { some: { branchId, deletedAt: null } } },
+          ],
+        },
+      ]
+    }
     return where
   }
 
-  list(query: CustomerListQueryType) {
-    const where = this.buildWhere(query)
+  list(query: CustomerListQueryType, branchId?: number) {
+    const where = this.buildWhere(query, branchId)
     const orderBy: Prisma.CustomerOrderByWithRelationInput[] =
       query.sort === 'name' ? [{ name: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }]
     return Promise.all([
