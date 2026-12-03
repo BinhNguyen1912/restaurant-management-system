@@ -16,11 +16,14 @@ import { buildOrderLedgerLines } from '@/shared/service/order-ledger-lines'
 import { WS_EVENTS } from '@/shared/constants/others.constant'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { AppGateway } from '@/webSockets/app.gateway'
-import { BadRequestException, Injectable } from '@nestjs/common'
+import { BadRequestException, Injectable, Logger } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
+import { notifyBranchSettlement } from '@/shared/service/branch-settlement-notice'
 
 @Injectable()
 export class OrdersRepo {
+  private readonly logger = new Logger(OrdersRepo.name)
+
   constructor(
     private readonly prismaService: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
@@ -434,6 +437,23 @@ export class OrdersRepo {
         order,
       })
     }
+
+    /**
+     * Báo chi nhánh để màn bếp và trang Orders tự cập nhật.
+     *
+     * `orders` ở đây đã qua transaction và đã commit: thẻ của bàn này phải rời bảng bếp và bảng đơn
+     * phải đổi sang đã thanh toán, ở MỌI máy của chi nhánh, không cần ai bấm tải lại. Chỉ phát một
+     * lần cho cả loạt (một khách trả nhiều đơn cùng lúc là một sự kiện, không phải N sự kiện).
+     *
+     * `notifyBranchSettlement` tự nuốt lỗi socket: tiền đã ghi sổ, thu ngân không được thấy lỗi vì
+     * một kết nối chết.
+     */
+    notifyBranchSettlement({
+      emit: (room, event, payload) => this.appGateway.server.to(room).emit(event, payload),
+      branchId,
+      orderIds: orders.map((item) => item.id),
+      logger: this.logger,
+    })
 
     return toMoneyNumbers(order)
   }
