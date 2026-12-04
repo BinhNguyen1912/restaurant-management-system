@@ -11,7 +11,7 @@ import { TableNodeRepo } from '@/routes/table-node/table-node.repo'
 import { isNotFoundPrisma, isUniqueConstraintPrisma, randomId } from '@/shared/helper'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
-import { OrderStatus } from '@/shared/constants/order.constant'
+import { OPEN_ORDER_STATUSES } from '@/shared/constants/order.constant'
 
 @Injectable()
 export class TableNodeService {
@@ -102,11 +102,16 @@ export class TableNodeService {
 
     // Đóng bàn khi còn đơn CHƯA THU ⇒ doanh thu treo, ca két lệch, và khách mới ngồi vào bàn đó
     // sẽ bị tính chung hoá đơn với người trước.
+    /*
+     * `OPEN_ORDER_STATUSES` có `COMPLETED`: đơn đã phục vụ xong mà chưa trả tiền vẫn là đơn đang mở.
+     * Viết tay `[PENDING..READY]` ở đây từng cho phép ĐÓNG BÀN còn nợ, và khách mới ngồi vào bàn đó
+     * bị tính chung hoá đơn với người trước.
+     */
     const unpaidOrders = await this.prismaService.order.count({
       where: {
         tableNodeId: id,
         deletedAt: null,
-        status: { in: [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY] },
+        status: { in: OPEN_ORDER_STATUSES },
       },
     })
     if (unpaidOrders > 0) throw new BadRequestException('Error.TableHasUnpaidOrders')

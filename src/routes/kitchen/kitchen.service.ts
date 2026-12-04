@@ -185,7 +185,11 @@ export class KitchenService {
     }
 
     return {
-      message: result.orderStatus ? 'Đã lên món, đơn hoàn tất' : 'Chưa đủ món xong để hoàn tất đơn',
+      // `COMPLETED` nghĩa là "đã phục vụ", KHÔNG phải "đã thu tiền" (`COMPLETED → PAID` mới là
+      // thanh toán). Nói "hoàn tất" ở đây là gieo đúng hiểu nhầm khiến thu ngân bỏ bước thu tiền.
+      message: result.orderStatus
+        ? 'Đã lên món, đơn chờ thu tiền'
+        : 'Chưa đủ món xong để lên món',
       data: {
         orderId: result.orderId,
         orderStatus: result.orderStatus,

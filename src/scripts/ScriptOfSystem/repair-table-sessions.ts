@@ -19,12 +19,18 @@
  *      "mở bàn" sau sẽ không chạy (open đòi `openedAt` null). Không có đơn chưa thu → xoá phiên.
  */
 import { PrismaClient, TableStatus, OrderStatus } from '@prisma/client'
+import { UNPAID_ORDER_STATUSES } from '../../shared/constants/order.constant'
 
 const prisma = new PrismaClient()
 const APPLY = process.argv.includes('--apply')
 
-/** Trạng thái đơn còn treo tiền: bàn có đơn này thì đúng là đang có khách. */
-const UNPAID: OrderStatus[] = [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY]
+/**
+ * Trạng thái đơn còn treo tiền: bàn có đơn này thì đúng là đang có khách.
+ *
+ * Dùng hằng số chung, không viết tay: danh sách cũ thiếu `COMPLETED`, nên script coi bàn có khách đã
+ * phục vụ xong (chưa trả tiền) là bàn trống.
+ */
+const UNPAID: OrderStatus[] = UNPAID_ORDER_STATUSES as OrderStatus[]
 
 async function main() {
   const occupiedWithoutSession = await prisma.tableNode.findMany({

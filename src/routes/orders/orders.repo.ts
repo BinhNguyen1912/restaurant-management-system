@@ -8,6 +8,7 @@ import {
   PaymentMethod,
   PaymentStatus,
   TypeToOrderStatusType,
+  UNPAID_ORDER_STATUSES,
 } from '@/shared/constants/order.constant'
 import { isSameAmount } from '@/shared/service/payment-hardening'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
@@ -223,11 +224,14 @@ export class OrdersRepo {
       where: {
         guestId,
         deletedAt: null,
-        // Không cho thu tiền đơn của chi nhánh khác
+        // Đơn của chi nhánh khác thì không cho thu tiền
         branchId,
-        status: {
-          in: [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY],
-        },
+        /*
+         * `UNPAID_ORDER_STATUSES` chứ không phải danh sách viết tay: thiếu `COMPLETED` ở đây nghĩa là
+         * đơn vừa "lên món" xong (chưa trả đồng nào) không thu được tiền nữa — nó biến mất khỏi
+         * danh sách chờ thanh toán. DB đã có 3 đơn `COMPLETED` với payment `PENDING` vì đúng lỗi này.
+         */
+        status: { in: UNPAID_ORDER_STATUSES },
       },
       include: { payment: true, reservation: { select: { id: true, depositAmount: true } } },
     })
@@ -294,7 +298,7 @@ export class OrdersRepo {
             in: ordersIds,
           },
           status: {
-            in: [OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING, OrderStatus.READY],
+            in: UNPAID_ORDER_STATUSES,
           },
         },
         data: { status: OrderStatus.PAID, updatedById },
