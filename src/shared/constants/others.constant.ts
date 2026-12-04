@@ -57,6 +57,8 @@ export const WS_EVENTS = {
   KITCHEN_ITEM_STATUS: 'kitchen-item-status',
   /** một dòng món bị huỷ — màn hình bếp phải bỏ nó ra ngay, không chờ tải lại */
   KITCHEN_ITEM_VOIDED: 'kitchen-item-voided',
+  /** phục vụ đã bưng món ra bàn — đơn chuyển `COMPLETED`, thẻ rời khỏi cột "Xong" */
+  KITCHEN_ORDER_SERVED: 'kitchen-order-served',
 } as const
 
 export const dayNames: string[] = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as const

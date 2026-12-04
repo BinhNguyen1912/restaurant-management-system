@@ -115,13 +115,19 @@ export class KitchenService {
           item: result.item,
         })
 
+        /*
+         * Đơn vừa đổi trạng thái vì món: báo cho các màn hình Orders và cho khách.
+         *
+         * Trước đây chỗ này cố ý không đụng `Order.status`, nên panel Orders đứng ở `PENDING` dù
+         * bếp đã xong — đúng lỗi "kitchen không được đồng bộ". Đơn giờ đi theo món, và mỗi lần nó
+         * nhích thì phát đúng sự kiện mà màn hình Orders đã nghe sẵn.
+         */
+        if (result.orderStatus) {
+          this.emitOrderStatus(result.branchId, result.item.orderId, result.orderStatus)
+        }
+
         /**
          * Báo về màn hình KHÁCH.
-         *
-         * Trước đây bếp bấm "đang làm"/"xong" chỉ phát cho room chi nhánh (màn hình bếp), nên khách
-         * ngồi nhìn trang đơn của mình thấy trạng thái đứng im — đúng lỗi "cập nhật trạng thái ở page
-         * order chưa được đồng bộ". Khách nghe `order-status-updated` trên socket của chính họ rồi
-         * tải lại danh sách đơn.
          *
          * Không đổi `Order.status` ở đây: trạng thái bếp là của TỪNG MÓN; đơn chỉ chuyển
          * PREPARING/READY khi nghiệp vụ đơn quyết định. Thông báo nói rõ món nào, tránh để khách
@@ -136,7 +142,56 @@ export class KitchenService {
       }
     }
 
-    return { message: 'Đã cập nhật trạng thái bếp', data: result.item }
+    return { message: 'Đã cập nhật trạng thái bếp', data: result.item, orderStatus: result.orderStatus }
+  }
+
+  /**
+   * "Đã lên món" → đơn `COMPLETED`.
+   *
+   * Phát hai sự kiện: `KITCHEN_ORDER_SERVED` cho màn hình bếp (gỡ thẻ khỏi cột "Xong") và
+   * `ORDER_STATUS_UPDATED` cho panel Orders. Bếp không phải nơi duy nhất biết đơn đã xong.
+   */
+  async serveOrder({
+    orderId,
+    user,
+    actorRole,
+  }: {
+    orderId: number
+    user: AccessTokenPayload
+    actorRole?: string | null
+  }) {
+    const branchId = await this.writeScope(user)
+    const result = await this.kitchenRepo.serveOrder({
+      orderId,
+      branchId,
+      actorId: user.userId,
+      actorRole,
+    })
+
+    try {
+      if (result.orderStatus) {
+        this.emit(result.branchId, WS_EVENTS.KITCHEN_ORDER_SERVED, {
+          orderId: result.orderId,
+          branchId: result.branchId,
+          status: result.orderStatus,
+        })
+        this.emitOrderStatus(result.branchId, result.orderId, result.orderStatus)
+      }
+    } catch (error: unknown) {
+      this.logger.error(
+        `Không thông báo được đơn #${result.orderId} đã lên món`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+
+    return {
+      message: result.orderStatus ? 'Đã lên món, đơn hoàn tất' : 'Chưa đủ món xong để hoàn tất đơn',
+      data: {
+        orderId: result.orderId,
+        orderStatus: result.orderStatus,
+        items: result.items,
+      },
+    }
   }
 
   async sendToKitchen({
@@ -225,6 +280,21 @@ export class KitchenService {
     for (const socket of sockets) {
       this.appGateway.server?.to(socket.socketId).emit(WS_EVENTS.ORDER_STATUS_UPDATED, payload)
     }
+  }
+
+  /**
+   * Phát sự kiện đơn đổi trạng thái cho màn hình quản lý của chi nhánh.
+   *
+   * Cùng tên sự kiện với luồng thanh toán (`ORDER_STATUS_UPDATED`) để màn hình Orders chỉ cần một
+   * chỗ nghe — nếu đặt tên riêng, panel sẽ phải biết hai tên cho cùng một việc.
+   */
+  private emitOrderStatus(branchId: number, orderId: number, status: string) {
+    this.emit(branchId, WS_EVENTS.ORDER_STATUS_UPDATED, {
+      orderId,
+      branchId,
+      status,
+      timestamp: new Date().toISOString(),
+    })
   }
 
   /**

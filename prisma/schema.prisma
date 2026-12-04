@@ -1903,6 +1903,8 @@ enum AuditAction {
   KITCHEN_ITEM_SENT
   /// bếp đổi trạng thái một dòng món: chờ → đang làm → xong
   KITCHEN_ITEM_STATUS_CHANGED
+  /// phục vụ đã bưng món ra bàn: đơn chuyển COMPLETED (tách khỏi mốc "bếp xong")
+  ORDER_SERVED
   /// cấp phiếu tính tiền cho khách (ghi số phiếu, đơn, số tiền tại thời điểm cấp)
   INVOICE_ISSUED
   ORDER_DISCOUNT_CHANGED

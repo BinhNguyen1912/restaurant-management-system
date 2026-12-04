@@ -11,6 +11,8 @@ import {
   KitchenSnapshotResDTO,
   SendToKitchenDTO,
   SendToKitchenResDTO,
+  ServeOrderDTO,
+  ServeOrderResDTO,
   UpdateKitchenItemStatusDTO,
   UpdateKitchenItemStatusResDTO,
 } from '@/routes/kitchen/kitchen.dtos'
@@ -71,6 +73,28 @@ export class KitchenController {
     return await this.kitchenService.sendToKitchen({
       orderId: param.orderId,
       body,
+      user,
+      actorRole: roleName,
+    })
+  }
+
+  /**
+   * "Đã lên món" — người phục vụ bưng món ra bàn, đơn chuyển `COMPLETED`.
+   *
+   * POST chứ không PATCH: đây là mốc nghiệp vụ có nhật ký (ai lên món, lúc nào), không phải sửa
+   * một trường. Trả thêm `orderStatus` để màn hình cập nhật được ngay.
+   */
+  @Post('orders/:orderId/serve')
+  @HttpCode(200)
+  @ZodSerializerDto(ServeOrderResDTO)
+  async serve(
+    @Param() param: KitchenOrderParamDTO,
+    @Body() _body: ServeOrderDTO,
+    @ActiveUser() user: AccessTokenPayload,
+    @ActiveRole('name') roleName: string,
+  ) {
+    return await this.kitchenService.serveOrder({
+      orderId: param.orderId,
       user,
       actorRole: roleName,
     })

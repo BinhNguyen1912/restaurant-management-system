@@ -5,12 +5,16 @@ import { WS_EVENTS } from '@/shared/constants/others.constant'
 
 function setup(failure?: 'read' | 'guest-emit' | 'branch-emit' | 'transaction') {
   let status = 'PENDING'
+  /** trạng thái ĐƠN, tách khỏi trạng thái món — đơn giờ đi theo món (xem `settleOrderStatus`) */
+  let orderStatus = 'PENDING'
   const row = () => ({
     id: 51, orderId: 41, productName: 'Phở', skuValue: 'Lớn', quantity: 1,
     kitchenStatus: status, sentToKitchenAt: new Date('2026-01-01'), voidedAt: null,
-    order: { id: 41, status: 'PENDING', branchId: 2, guestId: 7, tableNode: { name: 'Bàn 3' }, guest: { name: 'Khách' } },
+    order: { id: 41, status: orderStatus, branchId: 2, guestId: 7, tableNode: { name: 'Bàn 3' }, guest: { name: 'Khách' } },
   })
   const messages: { room: string; event: string; payload: unknown }[] = []
+  /** mọi lần ghi trạng thái đơn, để khẳng định đơn có đi theo món hay không */
+  const orderUpdates: string[] = []
   const prisma = {
     $transaction: async (work: (tx: any) => Promise<unknown>) => {
       if (failure === 'transaction') throw new Error('database unavailable')
@@ -18,7 +22,12 @@ function setup(failure?: 'read' | 'guest-emit' | 'branch-emit' | 'transaction') 
         $queryRaw: async () => [{ id: 51 }],
         productSKUSnapshot: {
           findUnique: async () => row(),
+          // `settleOrderStatus` đọc MỌI dòng còn sống của đơn để suy ra trạng thái đơn.
+          findMany: async () => [{ kitchenStatus: status }],
           update: async ({ data }: any) => { status = data.kitchenStatus; return row() },
+        },
+        order: {
+          update: async ({ data }: any) => { orderStatus = data.status; orderUpdates.push(data.status); return row().order },
         },
       })
     },
@@ -37,7 +46,15 @@ function setup(failure?: 'read' | 'guest-emit' | 'branch-emit' | 'transaction') 
   const update = () => service.updateStatus({
     itemId: 51, body: { status: 'COOKING' }, user: { userId: 1, roleName: 'ADMIN', roleId: 1, iat: 1, exp: 9999999999 },
   })
-  return { update, status: () => status, messages }
+  return {
+    update,
+    status: () => status,
+    orderStatus: () => orderStatus,
+    orderUpdates,
+    messages,
+    /** service dùng cho các bước tiếp theo (COOKING → READY) trong cùng một setup */
+    service: () => service,
+  }
 }
 
 describe('kitchen update → guest notification', () => {
@@ -56,7 +73,16 @@ describe('kitchen update → guest notification', () => {
     const state = setup()
     await state.update()
     await state.update()
-    expect(state.messages.filter((message) => message.event === WS_EVENTS.ORDER_STATUS_UPDATED)).toEqual([
+    /*
+     * Lọc theo room của KHÁCH: từ khi đơn đi theo món, cùng tên `order-status-updated` còn được phát
+     * cho room chi nhánh (`branch:2`) để panel Orders tự cập nhật. Điều test này bảo vệ là "mỗi thay
+     * đổi thật chỉ báo MỘT lần cho TỪNG thiết bị của khách" — không phải "chỉ có sự kiện của khách".
+     */
+    expect(
+      state.messages.filter(
+        (message) => message.event === WS_EVENTS.ORDER_STATUS_UPDATED && message.room.startsWith('guest'),
+      ),
+    ).toEqual([
       expect.objectContaining({ room: 'guest-phone', payload: expect.objectContaining({ orderId: 41, kitchenStatus: 'COOKING' }) }),
       expect.objectContaining({ room: 'guest-tablet', payload: expect.objectContaining({ orderId: 41, kitchenStatus: 'COOKING' }) }),
     ])
@@ -97,5 +123,39 @@ describe('kitchen update → guest notification', () => {
     await expect(state.update()).rejects.toThrow('database unavailable')
     expect(state.status()).toBe('PENDING')
     expect(state.messages).toEqual([])
+  })
+})
+
+/**
+ * Đơn đi theo MÓN (yêu cầu: "bếp xong món thì đơn sẵn sàng lên món, lên món thì hoàn tất").
+ *
+ * Trước đây `updateStatus` cố ý không đụng `Order.status`, nên panel Orders đứng ở `PENDING` dù bếp
+ * đã xong — và người dùng phải tự chọn trạng thái tay (chọn thẳng READY/COMPLETED ⇒
+ * `Error.InvalidStatusTransition`). Ba test dưới đây khoá đúng chuỗi đó ở seam HTTP service.
+ */
+describe('kitchen item status → order status', () => {
+  it('món bắt đầu làm thì đơn sang PREPARING', async () => {
+    const state = setup()
+    await state.update()
+    expect(state.orderStatus()).toBe('PREPARING')
+  })
+
+  it('món xong hết thì đơn sang READY (sẵn sàng lên món)', async () => {
+    const state = setup()
+    await state.update()
+    await state.service().updateStatus({
+      itemId: 51, body: { status: 'READY' }, user: { userId: 1, roleName: 'ADMIN', roleId: 1, iat: 1, exp: 9999999999 },
+    })
+    expect(state.orderStatus()).toBe('READY')
+  })
+
+  it('đơn đổi trạng thái thì phát một sự kiện cho panel Orders, không phải chỉ cho bếp', async () => {
+    const state = setup()
+    await state.update()
+    expect(
+      state.messages.filter((message) => message.event === WS_EVENTS.ORDER_STATUS_UPDATED && message.room === 'branch:2'),
+    ).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ orderId: 41, status: 'PREPARING' }) }),
+    ])
   })
 })

@@ -35,6 +35,8 @@ export const AUDIT_ACTIONS = [
   // gửi bếp / đổi trạng thái bếp: ai báo bếp, bếp ai làm xong — món ra chậm thì phải truy được
   'KITCHEN_ITEM_SENT',
   'KITCHEN_ITEM_STATUS_CHANGED',
+  // phục vụ đã bưng món ra bàn: mốc chốt đơn `COMPLETED`, khác mốc "bếp xong" ở trên
+  'ORDER_SERVED',
   // gửi chiến dịch quảng cáo: ghi phân khúc + SỐ người nhận, không ghi SĐT từng người
   'CAMPAIGN_SENT',
   'ORDER_DISCOUNT_CHANGED',

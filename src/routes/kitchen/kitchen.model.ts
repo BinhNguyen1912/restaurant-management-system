@@ -67,6 +67,18 @@ export const KitchenItemParamSchema = z.object({
 })
 export type KitchenItemParamType = z.infer<typeof KitchenItemParamSchema>
 
+/**
+ * "Đã lên món": người phục vụ đã bưng món ra bàn.
+ *
+ * Đây là bước chốt làm đơn `COMPLETED`. Tách khỏi trạng thái bếp vì hai việc khác nhau và do hai
+ * người khác nhau bấm: bếp nói "món xong", phục vụ nói "món đã tới bàn".
+ */
+export const ServeOrderSchema = z.object({
+  /** bỏ trống = lên món cả đơn; có `itemIds` = chỉ những món vừa bưng (nhưng vẫn kiểm cả đơn đã xong) */
+  itemIds: z.array(z.coerce.number().int().positive()).max(200).optional(),
+})
+export type ServeOrderType = z.infer<typeof ServeOrderSchema>
+
 export const KitchenOrderParamSchema = z.object({
   orderId: z.coerce.number().int().positive(),
 })
@@ -126,4 +138,21 @@ export const KitchenSnapshotResSchema = z.object({
 export const UpdateKitchenItemStatusResSchema = z.object({
   message: z.string(),
   data: KitchenItemSchema,
+  /**
+   * Trạng thái ĐƠN sau khi suy ra từ các dòng món; `null` = đơn không đổi.
+   *
+   * Trả về đây để màn hình Orders cập nhật được ngay mà không phải hỏi lại — trước đây panel
+   * Orders đứng ở `PENDING` dù bếp đã xong từ lâu.
+   */
+  orderStatus: z.string().nullable().optional(),
+})
+
+export const ServeOrderResSchema = z.object({
+  message: z.string(),
+  data: z.object({
+    orderId: z.number(),
+    /** `COMPLETED` khi lên món thành công; `null` khi chưa đủ món xong để chốt */
+    orderStatus: z.string().nullable(),
+    items: z.array(KitchenItemSchema),
+  }),
 })

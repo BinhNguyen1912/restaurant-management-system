@@ -4,9 +4,13 @@ import { KitchenItemStatus, OrderStatus, Prisma } from '@prisma/client'
 import { AuditLogService } from '@/shared/service/audit-log.service'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { KitchenItemStatusType, KitchenItemType } from '@/routes/kitchen/kitchen.model'
+import { deriveOrderStatusFromItems, type ItemStatus } from '@/shared/shared-repository/order-status-machine'
 
 /** Trạng thái bếp đi MỘT chiều; chỉ số trong mảng là thứ tự tiến, không phải thứ tự enum. */
 const KITCHEN_FLOW: KitchenItemStatus[] = ['PENDING', 'COOKING', 'READY']
+
+/** Transaction client của Prisma — cùng kiểu dùng trong `shared-orders.repo`. */
+type PrismaTransaction = Prisma.TransactionClient
 
 /** Đơn đã đóng sổ thì không ai được đẩy món đi tiếp (bếp làm thêm là làm không công). */
 const CLOSED_ORDER_STATUSES: OrderStatus[] = [OrderStatus.PAID, OrderStatus.COMPLETED, OrderStatus.CANCELLED]
@@ -119,6 +123,10 @@ export class KitchenRepo {
     before?: KitchenItemStatus
     /** khách của đơn — cần để báo trạng thái món về màn hình khách */
     guestId: number | null
+    /** trạng thái đơn TRƯỚC khi suy ra từ các dòng món; `null` = đơn không đổi */
+    previousOrderStatus: OrderStatus
+    /** trạng thái đơn SAU khi suy ra; `null` = đơn không đổi */
+    orderStatus: OrderStatus | null
   }> {
     return this.prismaService.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<{ id: number }[]>`
@@ -150,7 +158,14 @@ export class KitchenRepo {
       if (current === status) {
         // Bấm hai lần (hoặc hai máy bấm cùng lúc) là chuyện thường ở bếp: trả nguyên trạng, không
         // ghi audit trùng, không phát sự kiện làm màn hình kia nhấp nháy.
-        return { item, branchId: item.branchId, changed: false, guestId: row.order?.guestId ?? null }
+        return {
+          item,
+          branchId: item.branchId,
+          changed: false,
+          guestId: row.order?.guestId ?? null,
+          previousOrderStatus: item.orderStatus as OrderStatus,
+          orderStatus: null,
+        }
       }
       if (KITCHEN_FLOW.indexOf(status) < KITCHEN_FLOW.indexOf(current)) {
         throw new BadRequestException('Error.KitchenStatusCannotGoBack')
@@ -161,6 +176,19 @@ export class KitchenRepo {
         data: { kitchenStatus: status as KitchenItemStatus },
       })
 
+      /*
+       * Đơn đi theo món.
+       *
+       * Trước đây chỗ này chỉ ghi trạng thái món, và `Order.status` đứng im ở `PENDING` dù bếp đã
+       * xong từ lâu — đúng lỗi "kitchen không được đồng bộ". Người dùng phải vào trang Orders tự
+       * chọn trạng thái, chọn thẳng `READY`/`COMPLETED` thì ăn `Error.InvalidStatusTransition`.
+       *
+       * Suy ra trong CÙNG transaction, sau khi đã ghi trạng thái món, để đọc được trạng thái mới
+       * nhất của cả đơn. Chỉ ghi khi thật sự đổi: ghi `updatedAt` vô ích làm loạn "cập nhật lúc"
+       * và đánh thức mọi màn hình đang nghe.
+       */
+      const settled = await this.settleOrderStatus(tx, item.orderId, item.orderStatus as OrderStatus)
+
       await this.auditLogService.record(
         {
           actorId,
@@ -168,21 +196,57 @@ export class KitchenRepo {
           action: 'KITCHEN_ITEM_STATUS_CHANGED',
           entityType: 'ORDER',
           entityId: item.orderId,
-          before: { itemId, kitchenStatus: current },
-          after: { itemId, kitchenStatus: status },
+          before: { itemId, kitchenStatus: current, orderStatus: item.orderStatus },
+          after: {
+            itemId,
+            kitchenStatus: status,
+            orderStatus: settled.orderStatus ?? item.orderStatus,
+          },
           branchId: item.branchId,
         },
         tx,
       )
 
       return {
-        item: { ...item, kitchenStatus: status },
+        item: { ...item, kitchenStatus: status, orderStatus: (settled.orderStatus ?? item.orderStatus) as OrderStatus },
         branchId: item.branchId,
         changed: true,
         before: current,
         guestId: row.order?.guestId ?? null,
+        previousOrderStatus: item.orderStatus as OrderStatus,
+        orderStatus: settled.orderStatus,
       }
     })
+  }
+
+  /**
+   * Suy ra trạng thái đơn từ các dòng món CÒN SỐNG và ghi nếu có thay đổi.
+   *
+   * Dùng chung cho "bếp đổi trạng thái món" và "lên món", nên hai đường không thể lệch luật nhau.
+   * `voidedAt: null` là điều kiện quan trọng: dòng đã huỷ món không được giữ đơn ở lại phía sau.
+   */
+  private async settleOrderStatus(
+    tx: PrismaTransaction,
+    orderId: number,
+    currentStatus: OrderStatus,
+    options: { served?: boolean } = {},
+  ): Promise<{ orderStatus: OrderStatus | null }> {
+    const alive = await tx.productSKUSnapshot.findMany({
+      where: { orderId, voidedAt: null },
+      select: { kitchenStatus: true },
+    })
+    const next = deriveOrderStatusFromItems(
+      currentStatus,
+      alive.map((row) => ({ kitchenStatus: row.kitchenStatus as ItemStatus })),
+      options,
+    )
+    if (!next) return { orderStatus: null }
+
+    await tx.order.update({
+      where: { id: orderId },
+      data: { status: next as OrderStatus },
+    })
+    return { orderStatus: next as OrderStatus }
   }
 
   /**
@@ -322,5 +386,73 @@ export class KitchenRepo {
   private async displayName(actorId: number): Promise<string> {
     const user = await this.prismaService.user.findUnique({ where: { id: actorId }, select: { name: true } })
     return user?.name ?? `Nhân viên #${actorId}`
+  }
+
+  /**
+   * "Đã lên món": người phục vụ đã bưng món ra bàn → đơn `COMPLETED`.
+   *
+   * Vì sao phải là một thao tác RIÊNG chứ không gộp vào `updateStatus('READY')`: bếp nói "món xong"
+   * và phục vụ nói "món đã tới bàn" là hai sự kiện khác nhau, cách nhau vài phút. Gộp lại thì bếp
+   * bấm xong là đơn tự hoàn tất trong khi khách chưa thấy món — và khách còn ngồi đó gọi thêm thì
+   * đơn đã đóng, không thêm món được.
+   *
+   * Lên món chỉ có nghĩa khi MỌI dòng còn sống đã `READY`; còn món đang làm thì đây là bấm nhầm, trả
+   * `null` thay vì chốt sớm.
+   */
+  async serveOrder({
+    orderId,
+    branchId,
+    actorId,
+    actorRole,
+  }: {
+    orderId: number
+    branchId?: number
+    actorId: number
+    actorRole?: string | null
+  }): Promise<{
+    orderId: number
+    branchId: number
+    orderStatus: OrderStatus | null
+    items: KitchenItemType[]
+  }> {
+    const result = await this.prismaService.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: number }[]>`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`
+      if (locked.length === 0) throw new NotFoundException('Error.OrderNotFound')
+
+      const order = await tx.order.findFirst({
+        where: { id: orderId, deletedAt: null, ...(branchId ? { branchId } : {}) },
+        select: { id: true, status: true, branchId: true },
+      })
+      if (!order) throw new NotFoundException('Error.OrderNotFound')
+      if (CLOSED_ORDER_STATUSES.includes(order.status)) {
+        throw new BadRequestException('Error.KitchenOrderClosed')
+      }
+
+      const settled = await this.settleOrderStatus(tx, order.id, order.status, { served: true })
+      if (settled.orderStatus) {
+        await this.auditLogService.record(
+          {
+            actorId,
+            actorRole: actorRole ?? null,
+            action: 'ORDER_SERVED',
+            entityType: 'ORDER',
+            entityId: order.id,
+            before: { status: order.status },
+            after: { status: settled.orderStatus },
+            branchId: order.branchId,
+          },
+          tx,
+        )
+      }
+
+      return { orderId: order.id, branchId: order.branchId, orderStatus: settled.orderStatus }
+    })
+
+    /*
+     * Đơn `COMPLETED` đã rời khỏi snapshot bếp, nên trả danh sách rỗng thay vì đọc lại: đọc lại sẽ
+     * trả về rỗng một cách khó hiểu, còn màn hình chỉ cần biết "đơn này xong rồi".
+     */
+    const items = result.orderStatus ? [] : await this.snapshot({ branchId: result.branchId })
+    return { ...result, items }
   }
 }
