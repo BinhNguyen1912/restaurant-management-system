@@ -14,9 +14,18 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
+          # 10 phút là mức mặc định của action này, và nó đã cắt ngang hai lần deploy:
+          # `next build`/`nest build` trên EC2 chạy một mình đã ~9 phút khi cache Docker nguội.
+          # Cắt giữa build không mất gì với image cũ, nhưng nó để lại đúng trạng thái "commit đã
+          # push, prod chưa lên" mà không ai được báo. Nên nới rộng và báo lỗi rõ ràng.
+          command_timeout: 30m
           script: |
+            set -eu
             cd /opt/restaurant/backend
             git pull origin main
             docker compose --env-file .env.production up -d --build
             docker compose --env-file .env.production run --rm --entrypoint "" be npx prisma migrate deploy
+            # Route mới cần dòng Permission trước khi guard cho qua; thiếu bước này mọi vai trò
+            # nhận 403 dù code đúng. Script quét route đang có trong app rồi gán lại quyền.
+            docker compose --env-file .env.production run --rm --entrypoint "" be node dist/scripts/ScriptOfSystem/create-permissions.js
             docker image prune -f
