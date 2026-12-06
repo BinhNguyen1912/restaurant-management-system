@@ -20,6 +20,8 @@ type RolePolicy = Record<string, Method[]>
 // Nhan vien van hanh: duoc GHI tren module van hanh hang ngay,
 // chi DOC tren module noi dung (menu) va ROLE, khong dung toi USERS/PERMISSIONS.
 const StaffPolicy: RolePolicy = {
+  // Chat does not grant report access: each assistant tool checks its underlying permission.
+  ASSISTANT: ['POST'],
   AUTH: ['POST'],
   PROFILE: ['GET', 'PUT'],
   GUEST: ['GET', 'POST'],
@@ -100,6 +102,7 @@ const StaffPolicy: RolePolicy = {
 // Ke toan: CHI DOC du lieu tai chinh. Khong tao/sua/xoa but toan, khong dung toi van hanh
 // (don hang, ban, nhan vien) — ke toan sai sổ là chuyện khác với ke toan thu tien.
 const AccountantPolicy: RolePolicy = {
+  ASSISTANT: ['POST'],
   AUTH: ['POST'],
   // doi mat khau cua chinh minh
   PROFILE: ['GET', 'PUT'],

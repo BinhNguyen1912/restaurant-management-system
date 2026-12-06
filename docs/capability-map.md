@@ -107,6 +107,7 @@ Màn hình ghi trong `restaurant-management-system-FE/src/app/manage/…` (gọi
 | Nhật ký thao tác (ai làm gì, trước/sau) | có | `model AuditLog`; `src/shared/service/audit-log.service.ts`; FE `manage/audit-logs` |
 | Nhắc việc nội bộ định kỳ, giao theo vai trò | có | `src/routes/reminders/reminders.controller.ts`; FE `manage/reminders` |
 | Chat khách ↔ nhân viên (realtime) | có | `src/routes/messages/message.controller.ts`; `src/webSockets/app.gateway.ts` |
+| Trợ lý AI tra cứu nội bộ (Mistral/Gemini) | **một phần** | `src/routes/assistant/assistant.controller.ts` (`POST /assistant/messages`); tool báo cáo kiểm quyền, câu trả lời server-rendered, test mock/HTTP. FE có dialog `restaurant-management-system-FE/src/components/assistant-dialog.tsx`, nhưng chưa chạy end-to-end với DB. Mistral đã qua check generation/function calling **200**; nguồn budget khai là Vibe, chưa xác minh độc lập. **Chưa cấp quyền trên DB, chưa deploy VPS**. Gemini từng trả 403. Xem `docs/assistant-mistral.md` |
 | Sơ đồ bàn: khu vực, bàn, kéo thả | có | `area/`, `table/`, `table-node/`, `table-layout/` (mỗi thư mục một `*.controller.ts`); FE `manage/setting-table` |
 | Màn hình bếp (KDS): gửi bếp, trạng thái một chiều, huỷ món | có | `src/routes/kitchen/kitchen.controller.ts` (`snapshot`, `updateStatus`, `sendToKitchen`); FE `manage/kitchen` (vé #11) |
 | Đa ngôn ngữ danh mục (món, nhóm món, người dùng) | có | `model Language`, `ProductTranslation`, `CategoryTranslation`, `UserTranslation` |

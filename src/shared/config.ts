@@ -89,6 +89,17 @@ const configSchema = z.object({
    * `npm run security:2fa-status` trước để biết bật sẽ chặn ai.
    */
   TWO_FACTOR_ENFORCEMENT: z.enum(['off', 'on']).optional(),
+  // Optional integration: missing key never prevents the restaurant backend from starting.
+  ASSISTANT_PROVIDER: z.enum(['mistral', 'gemini']).default('mistral'),
+  MISTRAL_API_KEY: z.string().optional(),
+  // Explicit budget consent, not a billing API check. Vibe allowance is NOT the API Free mode.
+  // Legacy MISTRAL_FREE_MODE_CONFIRMED is deliberately not accepted as usage approval.
+  MISTRAL_BUDGET_SOURCE: z.enum(['unconfirmed', 'free', 'vibe']).default('unconfirmed'),
+  MISTRAL_MODEL: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/).default('mistral-small-latest'),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/).default('gemini-2.5-flash'),
+  // Set off for an immediate kill switch; otherwise a configured key enables the endpoint.
+  ASSISTANT_ENABLED: z.enum(['off', 'on']).default('on'),
 })
 
 const configServer = configSchema.safeParse(process.env)

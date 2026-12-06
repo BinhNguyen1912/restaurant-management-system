@@ -41,6 +41,7 @@
     "tables:repair-sessions": "ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/repair-table-sessions.ts",
     "tables:repair-sessions:prod": "node dist/scripts/ScriptOfSystem/repair-table-sessions.js",
     "ledger:cleanup-orphans": "ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/cleanup-orphan-payments.ts",
+    "assistant:permissions": "ts-node -r tsconfig-paths/register src/scripts/ScriptOfSystem/assistant-permissions.ts",
     "ledger:cleanup-orphans:prod": "node dist/scripts/ScriptOfSystem/cleanup-orphan-payments.js"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 import { CashShiftModule } from '@/routes/cash-shift/cash-shift.module'
 import { LedgerEntryModule } from '@/routes/ledger-entry/ledger-entry.module'
 import { ReportsModule } from '@/routes/reports/reports.module'
+import { AssistantModule } from '@/routes/assistant/assistant.module'
 import { HealthModule } from '@/routes/health/health.module'
 import { ReconciliationModule } from '@/routes/reconciliation/reconciliation.module'
 import { AuditLogModule } from '@/routes/audit-log/audit-log.module'
@@ -73,6 +74,7 @@ import { ReservationModule } from './routes/reservation/reservation.module';
     CashShiftModule,
     LedgerEntryModule,
     ReportsModule,
+    AssistantModule,
     HealthModule,
     ReconciliationModule,
     AuditLogModule,

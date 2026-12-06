@@ -1,0 +1,79 @@
+import { createZodDto } from 'nestjs-zod'
+import { z } from 'zod'
+
+export const AssistantRequestSchema = z
+  .object({
+    message: z.string().trim().min(1).max(2000),
+    // UI scope only: never accepted from the model. Non-admin scope is resolved from DB.
+    branchId: z.number().int().positive().optional(),
+  })
+  .strict()
+export class AssistantRequestDTO extends createZodDto(AssistantRequestSchema) {}
+export type AssistantRequest = z.infer<typeof AssistantRequestSchema>
+
+const day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const parsed = new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+  }, 'Invalid calendar date')
+export const AssistantRangeSchema = z
+  .object({ fromDate: day, toDate: day })
+  .strict()
+  .superRefine((value, ctx) => {
+    const days = (Date.parse(value.toDate) - Date.parse(value.fromDate)) / 86400000 + 1
+    if (days < 1 || days > 31) ctx.addIssue({ code: 'custom', message: 'Range must be 1..31 days' })
+  })
+export const AssistantByItemSchema = z
+  .object({
+    fromDate: day,
+    toDate: day,
+    sortBy: z.enum(['quantity', 'revenue']),
+    limit: z.number().int().min(1).max(10),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!AssistantRangeSchema.safeParse({ fromDate: value.fromDate, toDate: value.toDate }).success) {
+      ctx.addIssue({ code: 'custom', message: 'Range must be 1..31 days' })
+    }
+  })
+export const AssistantHelpSchema = z
+  .object({
+    topic: z.enum(['capabilities', 'revenue_definitions', 'transfer_table', 'privacy']),
+  })
+  .strict()
+export const AssistantClarifySchema = z
+  .object({
+    reason: z.enum([
+      'missing_dates',
+      'ambiguous_metric',
+      'unsupported',
+      'missing_scope',
+      'no_permission',
+      'range_too_wide',
+    ]),
+  })
+  .strict()
+
+export type AssistantToolName = 'get_revenue_summary' | 'get_revenue_by_item' | 'search_help_docs' | 'clarify'
+export interface AssistantSource {
+  id: string
+  title: string
+  path: string
+}
+export interface AssistantResult {
+  message: 'Success.Assistant'
+  answer: string
+  tool: AssistantToolName
+  data: Record<string, unknown> | null
+  sources: AssistantSource[]
+  scope: { branchId: number | null; label: string }
+  fetchedAt: string
+  model: string
+  provider: 'gemini' | 'mistral'
+  /** Operator-declared budget, not independently verified by the provider API. */
+  budgetSource: 'free' | 'vibe' | null
+  usage: { inputTokens: number; outputTokens: number }
+  privacy: { businessDataSentToModel: false; historyStored: false }
+}
