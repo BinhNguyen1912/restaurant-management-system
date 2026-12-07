@@ -203,3 +203,90 @@ describe('Phase 1: phân loại ý định — lỗi "hướng dẫn nhập hàn
     }
   })
 })
+
+describe('Phase 2: kho nội dung 13 chủ đề', () => {
+  it('mọi chủ đề trong HELP_TOPICS đều có nội dung thật', async () => {
+    const { HELP, HELP_TOPIC_VALUES } = await import('./assistant-tools')
+    for (const topic of HELP_TOPIC_VALUES) {
+      const entry = HELP[topic]
+      expect(entry).toBeDefined()
+      expect(entry.title.length).toBeGreaterThan(3)
+      // Nội dung phải đủ dài để là hướng dẫn thật, không phải câu một dòng.
+      expect(entry.answer.length).toBeGreaterThan(80)
+      expect(entry.answer).not.toContain('undefined')
+    }
+  })
+
+  it('không dùng từ ngữ hứa hẹn tính năng chưa có', async () => {
+    const { HELP, HELP_TOPIC_VALUES } = await import('./assistant-tools')
+    for (const topic of HELP_TOPIC_VALUES) {
+      const text = `${HELP[topic].title} ${HELP[topic].answer}`.toLowerCase()
+      // Những thứ hệ thống CHƯA có (theo docs/capability-map.md) không được hướng dẫn như đã có.
+      expect(text).not.toMatch(/hoá đơn điện tử.{0,40}(bấm|vào|chọn)/)
+      expect(text).not.toMatch(/gửi (sms|zalo|email) (tự động|cho khách)/)
+    }
+  })
+
+  it('mỗi chủ đề hướng dẫn đều tới được bằng một câu tiếng Việt tự nhiên', async () => {
+    const { resolveHelpTopic } = await import('./assistant-date-range')
+    const cases: [string, string][] = [
+      ['hướng dẫn nhập hàng', 'stock_receipt'],
+      ['nhập hàng thế nào', 'stock_receipt'],
+      ['cách tạo đơn mua', 'purchase_order'],
+      ['kiểm kê làm sao', 'stocktake'],
+      ['hướng dẫn công thức món', 'recipe'],
+      ['mở ca quỹ thế nào', 'cash_shift'],
+      ['cách đặt bàn', 'reservation'],
+      ['tách hoá đơn ở đâu', 'order_split'],
+      ['màn hình bếp dùng sao', 'kitchen'],
+      ['in phiếu tính tiền', 'invoice'],
+      ['voucher dùng thế nào', 'voucher'],
+      ['chuyển bàn làm sao', 'transfer_table'],
+      ['doanh thu thuần là gì', 'revenue_definitions'],
+      ['quyền riêng tư', 'privacy'],
+    ]
+    for (const [message, expected] of cases) {
+      expect(resolveHelpTopic(message)).toBe(expected)
+    }
+  })
+})
+
+describe('Phase 2: câu hỏi cách làm KHÔNG bị chặn như lệnh ghi', () => {
+  it.each([
+    ['cách tạo đơn mua', 'purchase_order'],
+    ['hướng dẫn tạo đơn mua hàng', 'purchase_order'],
+    ['làm sao tách hoá đơn', 'order_split'],
+    ['cách huỷ đặt bàn', 'reservation'],
+  ])('"%s" là hỏi quy trình, chủ đề %s', (message, topic) => {
+    // Có động từ ghi ("tạo", "tách", "huỷ") nhưng đi kèm "cách/làm sao/hướng dẫn" + chủ đề.
+    expect(HOW_TO_PATTERN.test(message)).toBe(true)
+    expect(resolveHelpTopic(message)).toBe(topic)
+  })
+
+  it('lệnh ghi thật (không có dấu hiệu hỏi cách làm) vẫn bị từ chối', () => {
+    for (const message of ['tạo đơn cho khách', 'huỷ đơn 5', 'thu tiền bàn 3']) {
+      expect(HOW_TO_PATTERN.test(message)).toBe(false)
+      expect(resolveHelpTopic(message)).toBeNull()
+    }
+  })
+})
+
+describe('Phase 2: schema và tool dùng CHUNG một danh sách chủ đề', () => {
+  it('AssistantHelpSchema chấp nhận mọi chủ đề tool quảng cáo', async () => {
+    const { AssistantHelpSchema } = await import('./assistant.model')
+    const { HELP_TOPIC_VALUES, assistantTools } = await import('./assistant-tools')
+    const tool = assistantTools(['search_help_docs'])[0]
+    const advertised = (tool.parameters.properties as any).topic.enum as string[]
+    expect([...advertised].sort()).toEqual([...HELP_TOPIC_VALUES, 'capabilities'].sort())
+    for (const topic of advertised) {
+      // Lỗi cũ: tool nói có 'order_split' nhưng schema từ chối → 502 với người dùng.
+      expect(AssistantHelpSchema.safeParse({ topic }).success).toBe(true)
+    }
+  })
+
+  it('vẫn từ chối chủ đề lạ', async () => {
+    const { AssistantHelpSchema } = await import('./assistant.model')
+    expect(AssistantHelpSchema.safeParse({ topic: 'lam_bay' }).success).toBe(false)
+    expect(AssistantHelpSchema.safeParse({ topic: 'stock_receipt', extra: 1 }).success).toBe(false)
+  })
+})

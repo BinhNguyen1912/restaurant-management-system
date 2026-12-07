@@ -1,5 +1,6 @@
 import { createZodDto } from 'nestjs-zod'
 import { z } from 'zod'
+import { HELP_TOPIC_VALUES } from './assistant-tools'
 
 export const AssistantRequestSchema = z
   .object({
@@ -38,9 +39,17 @@ export const AssistantByItemSchema = z
       ctx.addIssue({ code: 'custom', message: 'Range must be 1..31 days' })
     }
   })
+/**
+ * Chủ đề hướng dẫn hợp lệ. Danh sách lấy từ CHÍNH mảng dùng để sinh enum của tool
+ * (`HELP_TOPIC_VALUES` + 'capabilities'), để thêm chủ đề mới chỉ phải sửa một chỗ.
+ *
+ * Lỗi đã xảy ra: mảng tool được mở lên 13 chủ đề nhưng enum Zod ở đây còn 4 chủ đề cũ, nên
+ * "tách hoá đơn ở đâu" (model trả `order_split`) bị Zod từ chối và người dùng nhận
+ * `Error.AssistantInvalidToolArguments` — lỗi 502 trông như hệ thống hỏng.
+ */
 export const AssistantHelpSchema = z
   .object({
-    topic: z.enum(['capabilities', 'revenue_definitions', 'transfer_table', 'privacy']),
+    topic: z.enum([...(HELP_TOPIC_VALUES as unknown as [string, ...string[]]), 'capabilities']),
   })
   .strict()
 export const AssistantClarifySchema = z

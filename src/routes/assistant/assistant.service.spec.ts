@@ -115,8 +115,13 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     const result = await service.chat({ message: 'Dữ liệu đi đâu?' }, actor)
     expect(result.provider).toBe('mistral')
     expect(result.model).toBe('mistral-small-latest')
-    expect(result.answer).toContain('Mistral')
-    expect(result.answer).not.toContain('Gemini')
+    /*
+     * Nội dung `privacy` cố ý nói "nhà cung cấp AI" thay vì nêu tên: người dùng quán không cần biết
+     * nhà cung cấp nào, và đổi nhà cung cấp không phải sửa lại câu hướng dẫn. Tên model/budget vẫn
+     * có trong response cho người vận hành.
+     */
+    expect(result.answer).toContain('nhà cung cấp AI')
+    expect(result.answer).not.toMatch(/mistral|gemini/i)
     expect(provider.plan.mock.calls[0][0]).toMatchObject({
       provider: 'mistral',
       model: 'mistral-small-latest',

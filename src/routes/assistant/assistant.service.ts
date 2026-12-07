@@ -71,16 +71,18 @@ function helpResult(
   topic: HelpTopic,
   base: (tool: AssistantToolName, answer: string) => AssistantResult,
 ): AssistantResult {
-  const entry = HELP[topic as keyof typeof HELP]
+  const entry = HELP[topic]
   if (entry) {
     return {
       ...base('search_help_docs', entry.answer),
       sources: [{ id: `assistant-help-${topic}`, title: entry.title, path: 'docs/assistant-mistral.md' }],
     }
   }
+  // Không còn xảy ra khi kho nội dung đủ 13 chủ đề, nhưng giữ nhánh này để thêm chủ đề mới mà quên
+  // viết nội dung thì người dùng nhận câu giải thích, không phải câu trả lời sai chủ đề.
   return base(
     'search_help_docs',
-    `Tôi chưa có hướng dẫn viết sẵn cho mục "${topic}". Hiện tôi hướng dẫn được: nhập hàng, đơn mua, kiểm kê, công thức, ca quỹ, đặt bàn, tách hoá đơn, màn hình bếp, phiếu tính tiền, voucher, chuyển bàn và quyền riêng tư.`,
+    `Tôi chưa có hướng dẫn viết sẵn cho mục "${topic}". Bạn thử hỏi cụ thể hơn, hoặc xem menu bên trái của hệ thống.`,
   )
 }
 
@@ -154,11 +156,22 @@ export class AssistantService {
      *    giới thiệu bản thân. Đây chính là lỗi người dùng báo.
      * 4. NĂNG LỰC — chỉ khi câu hỏi thật sự về bản thân trợ lý.
      */
-    if (WRITE_PATTERN.test(body.message)) {
+    const asksMetric = METRIC_PATTERN.test(body.message)
+    const wantsHowToEarly = HOW_TO_PATTERN.test(body.message) || HELP_GENERIC_PATTERN.test(body.message.trim())
+    const helpTopicEarly = resolveHelpTopic(body.message)
+    /*
+     * Câu hỏi CÁCH LÀM có chủ đề rõ ràng thì KHÔNG phải lệnh ghi, dù chứa động từ như "tạo".
+     *
+     * Lỗi đã xảy ra: "cách tạo đơn mua" bị `WRITE_PATTERN` chặn vì có chữ "tạo", nên trả về "yêu cầu
+     * này chưa thuộc các công cụ". Người dùng đang hỏi QUY TRÌNH, không yêu cầu thực hiện. Điều kiện
+     * dưới đây chỉ miễn trừ khi câu vừa có chủ đề, vừa có dấu hiệu hỏi cách làm, vừa KHÔNG hỏi số liệu —
+     * còn "tạo đơn cho khách" (không có "cách/làm sao") vẫn bị từ chối như trước.
+     */
+    const isHowToWithTopic = Boolean(helpTopicEarly) && wantsHowToEarly && !asksMetric
+    if (WRITE_PATTERN.test(body.message) && !isHowToWithTopic) {
       return baseResult('clarify', CLARIFICATIONS.unsupported)
     }
 
-    const asksMetric = METRIC_PATTERN.test(body.message)
     const wantsHowTo = HOW_TO_PATTERN.test(body.message) || HELP_GENERIC_PATTERN.test(body.message.trim())
     const helpTopic = resolveHelpTopic(body.message)
     if (helpTopic && wantsHowTo && !asksMetric) {

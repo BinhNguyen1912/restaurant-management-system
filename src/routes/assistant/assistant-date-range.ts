@@ -243,23 +243,14 @@ export const HELP_GENERIC_PATTERN =
  * Thứ tự mảng quan trọng: chủ đề cụ thể đứng trước để "nhập hàng" thắng "hàng". So khớp trên câu đã
  * bỏ dấu để người dùng gõ không dấu vẫn đúng.
  */
-export const HELP_TOPICS = [
-  'stock_receipt',
-  'purchase_order',
-  'stocktake',
-  'recipe',
-  'cash_shift',
-  'reservation',
-  'order_split',
-  'kitchen',
-  'invoice',
-  'voucher',
-  'transfer_table',
-  'revenue_definitions',
-  'privacy',
-] as const
+/**
+ * Danh sách chủ đề được ĐỊNH NGHĨA MỘT CHỖ trong `assistant-tools.ts` (nơi có nội dung). Ở đây chỉ
+ * re-export để tầng phân loại không phải import vòng.
+ */
+export { HELP_TOPIC_VALUES as HELP_TOPICS } from './assistant-tools'
+import type { HelpTopicKey } from './assistant-tools'
 
-export type HelpTopic = (typeof HELP_TOPICS)[number]
+export type HelpTopic = HelpTopicKey
 
 /** Bỏ dấu tiếng Việt để so khớp không phân biệt dấu. */
 export function deaccent(input: string): string {
