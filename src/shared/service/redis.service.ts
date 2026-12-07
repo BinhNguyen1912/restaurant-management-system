@@ -2,9 +2,7 @@
 import envConfig from '@/shared/config'
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy, BadRequestException } from '@nestjs/common'
 import Redis from 'ioredis'
-import * as fs from 'fs'
-import * as path from 'path'
-import { deduct_stock, revert_stock } from '@/shared/constants/lua.constant'
+import { DEDUCT_STOCK_LUA, REVERT_STOCK_LUA } from '@/shared/constants/lua-scripts'
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -52,32 +50,21 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Nạp script Lua từ đĩa.
+   * Nạp script Lua vào bộ nhớ.
    *
-   * Trước đây chỉ tìm `process.cwd()/src/scripts/lua` — chạy dev thì đúng, nhưng **image production
-   * chỉ có `dist/`** nên app chết ngay lúc khởi động: `ENOENT /app/src/scripts/lua/deduct-stock.lua`.
-   * Giờ thử lần lượt: bản trong `dist` (nest-cli copy asset), bản `src` (dev), rồi cwd.
-   * Không tìm thấy thì báo rõ ĐÃ TÌM Ở ĐÂU thay vì ENOENT trần trụi.
+   * Script đến từ `lua-scripts.ts` (nhúng trong bundle), KHÔNG đọc đĩa nữa.
+   *
+   * Lịch sử: bản đầu đọc `src/scripts/lua` → image production chỉ có `dist/` nên chết. Bản hai dựa
+   * vào `nest-cli.json` copy asset `*.lua` vào `dist`; cái đó phụ thuộc bản build + Docker layer cache
+   * và **đã fail thật trên production ngày 07/12**: container thiếu `/app/dist/scripts/lua`, API chết
+   * ngay lúc khởi động với `Error: Không tìm thấy thư mục script Lua`. Không có type check hay test
+   * nào phủ được một file rời như vậy, nên lỗi chỉ lộ ra sau khi deploy.
+   *
+   * Nhúng vào TS thì script đi cùng `main.js`: không file rời, không đường dẫn, không cache.
    */
   async onModuleInit() {
-    const scripts = [deduct_stock, revert_stock]
-    const candidates = [
-      path.join(__dirname, '..', '..', 'scripts', 'lua'), // dist/scripts/lua (image production)
-      path.join(process.cwd(), 'dist', 'scripts', 'lua'),
-      path.join(process.cwd(), 'src', 'scripts', 'lua'), // dev
-    ]
-    const scriptDir = candidates.find((dir) => fs.existsSync(dir))
-    if (!scriptDir) {
-      throw new Error(
-        `Không tìm thấy thư mục script Lua. Đã thử: ${candidates.join(' | ')}. ` +
-          'Kiểm tra nest-cli.json có copy asset *.lua vào dist (compilerOptions.assets).',
-      )
-    }
-    for (const scriptName of scripts) {
-      const scriptPath = path.join(scriptDir, scriptName)
-      const scriptContent = fs.readFileSync(scriptPath, 'utf8')
-      this.luaScripts.set(scriptName.split('.')[0], scriptContent)
-    }
+    this.luaScripts.set('deduct-stock', DEDUCT_STOCK_LUA)
+    this.luaScripts.set('revert-stock', REVERT_STOCK_LUA)
   }
 
   onModuleDestroy() {

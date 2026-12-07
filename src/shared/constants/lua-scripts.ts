@@ -1,13 +1,32 @@
--- Trừ tồn kho khi tạo đơn — TẤT CẢ HOẶC KHÔNG GÌ (ticket #17).
---
--- Bản cũ trừ ngay trong lúc kiểm: nguyên liệu A trừ xong, nguyên liệu B thiếu -> đơn bị từ chối
--- nhưng A đã mất. Script này chạy 2 lượt:
---   Lượt 1: gom nhu cầu của MỌI nguyên liệu (cùng 1 nguyên liệu ở nhiều món thì CỘNG DỒN) và kiểm đủ/không đủ.
---   Lượt 2: chỉ khi KHÔNG có lỗi nào mới ghi tồn kho.
--- Trả về `deducted` (đã trừ bao nhiêu mỗi nguyên liệu) để job đồng bộ DB hoàn tác được ĐÚNG số.
---
--- ARGV[1]: JSON [{"skuId":1,"quantity":2}, ...]
+/**
+ * Script Lua của Redis, nhúng THẲNG vào bundle.
+ *
+ * Vì sao không đọc từ file: `nest-cli.json` khai `assets` để copy `src/scripts/lua/*.lua` vào
+ * `dist`, nhưng bước copy đó phụ thuộc bản build và Docker layer cache. Deploy ngày 07/12 fail đúng
+ * vì lý do này — log container:
+ *
+ *   Error: Không tìm thấy thư mục script Lua. Đã thử: /app/dist/scripts/lua | /app/src/scripts/lua
+ *
+ * Image vẫn có `dist/main.js` nhưng thiếu thư mục `lua`, nên API chết ngay lúc khởi động và mọi
+ * request 502. Copy asset là bước dễ vỡ: nó không nằm trong type checking, không có test nào phủ, và
+ * chỉ lộ ra trên production.
+ *
+ * Nhúng vào TS thì script đi cùng `main.js` — không còn file rời để quên, không còn đường dẫn để sai,
+ * và `tsc`/`next build` không liên quan. Đổi script = sửa file này = có diff rõ ràng trong review.
+ */
 
+/**
+ * Trừ tồn kho khi tạo đơn — TẤT CẢ HOẶC KHÔNG GÌ (ticket #17).
+ *
+ * Bản cũ trừ ngay trong lúc kiểm: nguyên liệu A trừ xong, nguyên liệu B thiếu → đơn bị từ chối
+ * nhưng A đã mất. Script chạy 2 lượt:
+ *   Lượt 1: gom nhu cầu của MỌI nguyên liệu (cùng nguyên liệu ở nhiều món thì CỘNG DỒN) và kiểm đủ.
+ *   Lượt 2: chỉ khi KHÔNG có lỗi nào mới ghi tồn kho.
+ * Trả `deducted` (đã trừ bao nhiêu mỗi nguyên liệu) để job đồng bộ DB hoàn tác ĐÚNG số.
+ *
+ * ARGV[1]: JSON `[{"skuId":1,"quantity":2}, ...]`
+ */
+export const DEDUCT_STOCK_LUA = `
 local json = cjson.decode(ARGV[1])
 local errors = {}
 local lowStock = {}
@@ -117,3 +136,27 @@ for id, need in pairs(needs) do
 end
 
 return cjson.encode({ errors = {}, updated = updated, lowStock = lowStock, deducted = deducted })
+`
+
+/**
+ * Hoàn tác tồn kho khi job đồng bộ DB thất bại (ticket #17).
+ *
+ * Hợp đồng: ARGV[1] = JSON `[{"ingredientId":1,"quantity":5}, ...]` — CỘNG LẠI đúng số đã trừ.
+ * Bản cũ tính `previousStock = newStock + (newStock - currentStock)`; sai công thức nên hoàn tác
+ * càng nhiều lần tồn kho càng lệch.
+ */
+export const REVERT_STOCK_LUA = `
+local json = cjson.decode(ARGV[1])
+local updated = {}
+
+for _, item in ipairs(json) do
+  local ingKey = "ingredient:" .. item.ingredientId
+  local currentStock = tonumber(redis.call("HGET", ingKey, "stock")) or 0
+  local quantity = tonumber(item.quantity) or 0
+  local restored = currentStock + quantity
+  redis.call("HSET", ingKey, "stock", restored)
+  table.insert(updated, { ingredientId = item.ingredientId, restoredTo = restored })
+end
+
+return cjson.encode({ success = true, updated = updated })
+`

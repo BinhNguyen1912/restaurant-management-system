@@ -3,13 +3,6 @@
   "collection": "@nestjs/schematics",
   "sourceRoot": "src",
   "compilerOptions": {
-    "deleteOutDir": true,
-    "assets": [
-      {
-        "include": "scripts/lua/*.lua",
-        "outDir": "dist"
-      }
-    ],
-    "watchAssets": true
+    "deleteOutDir": true
   }
 }
