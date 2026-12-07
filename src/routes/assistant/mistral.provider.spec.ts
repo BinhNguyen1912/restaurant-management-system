@@ -49,7 +49,10 @@ describe('MistralProvider (mocked HTTP; never loads a real key)', () => {
   it('uses fixed HTTPS endpoint, Bearer header, JSON Schema, one non-parallel tool call', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(reply())))
     const result = await new MistralProvider().plan(input)
-    expect(result.call).toEqual({ name: 'get_revenue_summary', args: { fromDate: '2026-12-06', toDate: '2026-12-06' } })
+    expect((result as any).call).toEqual({
+      name: 'get_revenue_summary',
+      args: { fromDate: '2026-12-06', toDate: '2026-12-06' },
+    })
     expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 5 })
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe('https://api.mistral.ai/v1/chat/completions')
@@ -79,7 +82,7 @@ describe('MistralProvider (mocked HTTP; never loads a real key)', () => {
 
   it('accepts an object argument map, as documented by Mistral', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(reply({ fromDate: '2026-12-06' }))))
-    expect((await new MistralProvider().plan(input)).call.args).toEqual({ fromDate: '2026-12-06' })
+    expect(((await new MistralProvider().plan(input)) as any).call.args).toEqual({ fromDate: '2026-12-06' })
   })
 
   it.each([401, 403, 402, 429, 500])('sanitizes upstream %s; no retry or fallback', async (status) => {

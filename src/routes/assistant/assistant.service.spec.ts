@@ -29,7 +29,9 @@ function setup(tool: AssistantToolName = 'get_revenue_summary', args: unknown = 
     allowed: ['get_revenue_summary', 'get_revenue_by_item', 'search_help_docs', 'clarify'],
   }
   const provider = {
-    plan: jest.fn().mockResolvedValue({ call: { name: tool, args }, usage: { inputTokens: 10, outputTokens: 3 } }),
+    plan: jest
+      .fn()
+      .mockResolvedValue({ kind: 'call', call: { name: tool, args }, usage: { inputTokens: 10, outputTokens: 3 } }),
   }
   const policy = { authorize: jest.fn().mockResolvedValue(context), assertTool: jest.fn().mockResolvedValue(context) }
   const release = jest.fn().mockResolvedValue(undefined)
@@ -350,5 +352,60 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     await expect(service.chat({ message: 'hello' }, actor)).rejects.toThrow('Error.AssistantNotConfigured')
     expect(provider.plan).not.toHaveBeenCalled()
     expect(policy.authorize).not.toHaveBeenCalled()
+  })
+})
+
+describe('Chế độ chat tự do: hỏi gì trả lời nấy, KHÔNG bịa số', () => {
+  beforeEach(() => {
+    // `jest.mock` ở đầu file là static; mỗi describe phải tự đặt lại state mà test trước đã đổi.
+    envConfig.ASSISTANT_ENABLED = 'on'
+    envConfig.ASSISTANT_PROVIDER = 'gemini'
+    envConfig.GEMINI_API_KEY = 'test-secret'
+    envConfig.MISTRAL_API_KEY = 'test-mistral-secret'
+  })
+
+  it('câu kiến thức chung không được cấp tool nào', async () => {
+    const harness = setup()
+    harness.provider.plan.mockResolvedValue({
+      kind: 'text',
+      text: 'Phở bò cần xương bò, gừng nướng, hồi, quế và nước mắm.',
+      usage: { inputTokens: 120, outputTokens: 30 },
+    })
+    const result = await harness.service.chat({ message: 'cách nấu phở bò' }, actor)
+    expect(result.tool).toBe('chat')
+    expect(result.answer).toContain('Phở bò')
+    // Điểm mấu chốt: chế độ này KHÔNG cấp tool, nên model không có nguồn số liệu nào để bịa.
+    const callArgs = harness.provider.plan.mock.calls[0][0]
+    expect(callArgs.tools).toEqual([])
+    expect(harness.reports.overview).not.toHaveBeenCalled()
+    expect(harness.reports.revenueByItem).not.toHaveBeenCalled()
+  })
+
+  it('câu hỏi số liệu thì PHẢI được cấp tool báo cáo', async () => {
+    const harness = setup('get_revenue_summary', range)
+    await harness.service.chat({ message: 'doanh thu hôm nay' }, actor)
+    const callArgs = harness.provider.plan.mock.calls[0][0]
+    expect(callArgs.tools.map((t: { name: string }) => t.name)).toContain('get_revenue_summary')
+  })
+
+  it('chat tự do vẫn bị chặn ở tầng quyền: không có quyền chat thì không gọi được', async () => {
+    const harness = setup()
+    harness.context.allowed = []
+    // policy.authorize đã chạy trước; ở đây mô phỏng việc authorize từ chối.
+    harness.policy.authorize.mockRejectedValue(new Error('Error.PermissionDenied'))
+    await expect(harness.service.chat({ message: 'cách nấu phở' }, actor)).rejects.toThrow('Error.PermissionDenied')
+    expect(harness.provider.plan).not.toHaveBeenCalled()
+  })
+
+  it('câu trả lời chat tự do không kèm dữ liệu kinh doanh trong response', async () => {
+    const harness = setup()
+    harness.provider.plan.mockResolvedValue({
+      kind: 'text',
+      text: 'Câu trả lời.',
+      usage: { inputTokens: 1, outputTokens: 1 },
+    })
+    const result = await harness.service.chat({ message: 'kể chuyện vui' }, actor)
+    expect(result.data).toBeNull()
+    expect(result.sources).toEqual([])
   })
 })

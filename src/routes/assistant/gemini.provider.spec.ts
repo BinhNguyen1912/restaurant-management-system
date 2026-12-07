@@ -42,7 +42,8 @@ describe('GeminiProvider (mocked HTTP; no credentials loaded)', () => {
   it('forces one allowlisted function and uses key in header only', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(reply())))
     const result = await new GeminiProvider().plan(input)
-    expect(result.call.name).toBe('get_revenue_summary')
+    expect(result.kind).toBe('call')
+    expect((result as Extract<typeof result, { kind: 'call' }>).call.name).toBe('get_revenue_summary')
     expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 7 })
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).not.toContain(input.apiKey)

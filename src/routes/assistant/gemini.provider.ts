@@ -12,9 +12,11 @@ export type {
 @Injectable()
 export class GeminiProvider {
   async plan(input: AssistantPlanInput): Promise<AssistantTurn> {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(input.model) || !input.tools.length) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(input.model)) {
       throw new BadGatewayException('Error.AssistantModelConfiguration')
     }
+    // `tools` rỗng = chat tự do: không gửi tool nào, model chỉ trả lời bằng chữ.
+    const freeChat = input.tools.length === 0
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), input.timeoutMs)
     try {
@@ -50,6 +52,21 @@ export class GeminiProvider {
       ) {
         throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
       }
+      const count = (value: unknown) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+      const usage = {
+        inputTokens: count(payload?.usageMetadata?.promptTokenCount),
+        outputTokens:
+          count(payload?.usageMetadata?.candidatesTokenCount) + count(payload?.usageMetadata?.thoughtsTokenCount),
+      }
+      if (freeChat) {
+        const text = candidate.content.parts
+          .map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
+          .join('')
+          .trim()
+        if (!text) throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
+        return { kind: 'text', text, usage }
+      }
       const calls = candidate.content.parts
         .filter((part: any) => part?.functionCall)
         .map((part: any) => part.functionCall)
@@ -62,16 +79,7 @@ export class GeminiProvider {
       ) {
         throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
       }
-      const count = (value: unknown) =>
-        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
-      return {
-        call: { name: calls[0].name, args: calls[0].args },
-        usage: {
-          inputTokens: count(payload.usageMetadata?.promptTokenCount),
-          outputTokens:
-            count(payload.usageMetadata?.candidatesTokenCount) + count(payload.usageMetadata?.thoughtsTokenCount),
-        },
-      }
+      return { kind: 'call', call: { name: calls[0].name, args: calls[0].args }, usage }
     } catch (error) {
       if (controller.signal.aborted) throw new GatewayTimeoutException('Error.AssistantTimeout')
       if (error instanceof HttpException) throw error

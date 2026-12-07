@@ -69,7 +69,14 @@ export const AssistantClarifySchema = z
   })
   .strict()
 
+/** Tool thật sự model được phép gọi. */
 export type AssistantToolName = 'get_revenue_summary' | 'get_revenue_by_item' | 'search_help_docs' | 'clarify'
+
+/**
+ * Nhãn của một lượt trả lời: một tool đã chạy, hoặc `chat` khi không cấp tool nào và model trả lời
+ * bằng chữ. `chat` KHÔNG phải tool — nó chỉ cho client biết câu trả lời không đến từ sổ sách.
+ */
+export type AssistantAnswerKind = AssistantToolName | 'chat'
 export interface AssistantSource {
   id: string
   title: string
@@ -78,7 +85,7 @@ export interface AssistantSource {
 export interface AssistantResult {
   message: 'Success.Assistant'
   answer: string
-  tool: AssistantToolName
+  tool: AssistantAnswerKind
   data: Record<string, unknown> | null
   sources: AssistantSource[]
   scope: { branchId: number | null; label: string }

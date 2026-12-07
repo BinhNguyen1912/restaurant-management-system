@@ -24,9 +24,15 @@ function jsonSchema(value: unknown): unknown {
 @Injectable()
 export class MistralProvider {
   async plan(input: AssistantPlanInput): Promise<AssistantTurn> {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(input.model) || !input.tools.length) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(input.model)) {
       throw new BadGatewayException('Error.AssistantModelConfiguration')
     }
+    /*
+     * `tools` rỗng = chế độ CHAT TỰ DO. Cố ý không gửi `tools`/`tool_choice` trong trường hợp này:
+     * `tool_choice: 'any'` ép model phải chọn một tool, nên nếu để nguyên nó sẽ biến "cách nấu phở"
+     * thành lời gọi công cụ tra cứu. Không cấp tool thì model chỉ có thể trả lời bằng chữ.
+     */
+    const freeChat = input.tools.length === 0
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), input.timeoutMs)
     try {
@@ -41,14 +47,18 @@ export class MistralProvider {
             { role: 'system', content: input.systemInstruction },
             { role: 'user', content: input.message },
           ],
-          tools: input.tools.map((tool) => ({
-            type: 'function',
-            function: { name: tool.name, description: tool.description, parameters: jsonSchema(tool.parameters) },
-          })),
-          tool_choice: 'any',
-          parallel_tool_calls: false,
+          ...(freeChat
+            ? {}
+            : {
+                tools: input.tools.map((tool) => ({
+                  type: 'function',
+                  function: { name: tool.name, description: tool.description, parameters: jsonSchema(tool.parameters) },
+                })),
+                tool_choice: 'any',
+                parallel_tool_calls: false,
+              }),
           stream: false,
-          max_tokens: 1024,
+          max_tokens: freeChat ? 700 : 1024,
         }),
       })
       if (!response.ok) {
@@ -59,6 +69,23 @@ export class MistralProvider {
       }
       const payload = await this.readBoundedJson(response)
       const candidate = payload?.choices?.[0]
+      const count = (value: unknown) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+      const usage = {
+        inputTokens: count(payload.usage?.prompt_tokens),
+        outputTokens: count(payload.usage?.completion_tokens),
+      }
+      if (freeChat) {
+        const text = candidate?.message?.content
+        if (
+          candidate?.finish_reason !== 'stop' ||
+          candidate?.message?.role !== 'assistant' ||
+          typeof text !== 'string'
+        ) {
+          throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
+        }
+        return { kind: 'text', text: text.trim(), usage }
+      }
       const calls = candidate?.message?.tool_calls
       if (
         candidate?.finish_reason !== 'tool_calls' ||
@@ -80,15 +107,7 @@ export class MistralProvider {
       if (!args || typeof args !== 'object' || Array.isArray(args)) {
         throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
       }
-      const count = (value: unknown) =>
-        typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
-      return {
-        call: { name: calls[0].function.name, args },
-        usage: {
-          inputTokens: count(payload.usage?.prompt_tokens),
-          outputTokens: count(payload.usage?.completion_tokens),
-        },
-      }
+      return { kind: 'call', call: { name: calls[0].function.name, args }, usage }
     } catch (error) {
       if (controller.signal.aborted) throw new GatewayTimeoutException('Error.AssistantTimeout')
       if (error instanceof HttpException) throw error
