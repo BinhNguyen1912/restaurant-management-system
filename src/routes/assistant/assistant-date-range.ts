@@ -219,9 +219,93 @@ export function resolveRange(message: string, today: string): RangeResolution | 
 export const GREETING_PATTERN =
   /^(chào|chao|hello|hi|hey|alo|a lô|alô|xin chào|chào bạn|chào em|có ai( đó)? không|bot ơi|trợ lý ơi|xin chao)[\s!.,?]*$/i
 
-/** Câu hỏi về NĂNG LỰC của trợ lý: trả lời bằng hướng dẫn, không cần đoán ngày. */
+/**
+ * Câu hỏi về NĂNG LỰC của trợ lý ("bạn làm được gì", "bạn là ai").
+ *
+ * Cố ý KHÔNG chứa chữ "hướng dẫn" trần. Lỗi đã xảy ra: "hướng dẫn nhập hàng" khớp pattern rộng nên
+ * được trả lời bằng đoạn "Tôi tra báo cáo doanh thu, top món…" — người dùng hỏi CÁCH LÀM một việc
+ * mà nhận câu giới thiệu bản thân. Chữ "hướng dẫn" phải đi kèm chủ đề, và chủ đề đó được xử lý bởi
+ * `HELP_PATTERN` bên dưới.
+ */
 export const CAPABILITY_PATTERN =
-  /(làm được gì|lam duoc gi|giúp được gì|giup duoc gi|bạn là ai|ban la ai|hướng dẫn|huong dan|cách dùng|cach dung|sử dụng thế nào)/i
+  /(làm được gì|lam duoc gi|giúp (được )?gì|giup (duoc )?gi|bạn là ai|ban la ai|bạn làm gì|ban lam gi|có chức năng gì|co chuc nang gi)/i
+
+/**
+ * Câu hỏi CÁCH LÀM nhưng KHÔNG nêu chủ đề cụ thể: "hướng dẫn", "cách dùng hệ thống", "sử dụng thế nào".
+ * Chỉ khớp khi không có chủ đề đi kèm — nếu có chủ đề thì `HELP_PATTERN` xử lý trước.
+ */
+export const HELP_GENERIC_PATTERN =
+  /^\s*(hướng d\u1eabn|huong dan|cách dùng|cach dung|sử dụng|su dung|trợ giúp|tro giup)\s*(hệ thống|he thong|thế nào|the nao|ra sao|với)?\s*[?!.]*\s*$/i
+
+/**
+ * Trích CHỦ ĐỀ hướng dẫn từ câu hỏi. Trả `null` khi không có chủ đề nào khớp.
+ *
+ * Thứ tự mảng quan trọng: chủ đề cụ thể đứng trước để "nhập hàng" thắng "hàng". So khớp trên câu đã
+ * bỏ dấu để người dùng gõ không dấu vẫn đúng.
+ */
+export const HELP_TOPICS = [
+  'stock_receipt',
+  'purchase_order',
+  'stocktake',
+  'recipe',
+  'cash_shift',
+  'reservation',
+  'order_split',
+  'kitchen',
+  'invoice',
+  'voucher',
+  'transfer_table',
+  'revenue_definitions',
+  'privacy',
+] as const
+
+export type HelpTopic = (typeof HELP_TOPICS)[number]
+
+/** Bỏ dấu tiếng Việt để so khớp không phân biệt dấu. */
+export function deaccent(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+}
+
+const TOPIC_KEYWORDS: Record<HelpTopic, string[]> = {
+  stock_receipt: ['nhap hang', 'nhap kho', 'phieu nhap', 'nhap nguyen lieu', 'stock receipt'],
+  purchase_order: ['don mua', 'dat hang nha cung cap', 'purchase order', 'mua hang'],
+  stocktake: ['kiem ke', 'stocktake', 'hao hut', 'thua thieu'],
+  recipe: ['cong thuc', 'recipe', 'dinh luong'],
+  cash_shift: ['ca quy', 'ca lam', 'mo ca', 'dong ca', 'ket tien', 'cash shift'],
+  reservation: ['dat ban', 'reservation', 'giu ban', 'coc'],
+  order_split: ['tach hoa don', 'tach don', 'order split', 'tra tung phan'],
+  kitchen: ['man hinh bep', 'kds', 'gui bep', 'kitchen'],
+  invoice: ['phieu tinh tien', 'hoa don', 'in phieu', 'invoice'],
+  voucher: ['voucher', 'ma giam gia', 'khuyen mai'],
+  transfer_table: ['chuyen ban', 'doi ban', 'transfer table'],
+  revenue_definitions: ['doanh thu thuan', 'net la gi', 'grand total', 'chi tieu doanh thu'],
+  privacy: ['quyen rieng tu', 'du lieu ca nhan', 'privacy', 'bao mat du lieu'],
+}
+
+/** Câu hỏi "làm sao / cách / hướng dẫn + <việc>" — dấu hiệu người dùng muốn BIẾT CÁCH LÀM. */
+export const HOW_TO_PATTERN =
+  /(hư\u1edbng d\u1eabn|huong dan|làm sao|lam sao|làm thế nào|lam the nao|cách|cach|quy trình|quy trinh|thao tác|thao tac|sử dụng|su dung|bấm vào đâu|bam vao dau|ở đâu|o dau)/i
+
+/**
+ * Chủ đề hướng dẫn khớp trong câu hỏi, hoặc `null`.
+ *
+ * Chỉ nhận khi câu CÓ dấu hiệu hỏi cách làm (`HOW_TO_PATTERN`) hoặc chủ đề xuất hiện kèm từ hỏi —
+ * nếu không thì "đơn mua tháng này bao nhiêu" (số liệu) sẽ bị biến thành câu hỏi hướng dẫn.
+ */
+export function resolveHelpTopic(message: string): HelpTopic | null {
+  const text = deaccent(message)
+  for (const [topic, keywords] of Object.entries(TOPIC_KEYWORDS) as [HelpTopic, string[]][]) {
+    for (const keyword of keywords) {
+      if (text.includes(keyword)) return topic
+    }
+  }
+  return null
+}
 
 /**
  * Thao tác ghi (tạo/sửa/xoá/thanh toán) — luôn từ chối, không phụ thuộc ngày.
@@ -235,4 +319,4 @@ export const WRITE_PATTERN =
 
 /** Dấu hiệu người dùng đang hỏi về SỐ LIỆU (doanh thu / đơn / món). */
 export const METRIC_PATTERN =
-  /(doanh\s*thu|doanh\s*so|top\s*m[oó]n|b[aá]n\s*ch[aạ]y|đơn\s*h[aà]ng|don\s*hang|số\s*đơn|so\s*don|ho[áa]\s*đơn|hoa\s*don|ti[eề]n\s*kh[áa]ch|kh[áa]ch\s*thanh\s*to[áa]n)/i
+  /(doanh\s*thu|doanh\s*so|top\s*m[oó]n|b[aá]n\s*ch[aạ]y|đơn\s*h[aà]ng|don\s*hang|số\s*đơn|so\s*don|ho[áa]\s*đơn|hoa\s*don|ti[eề]n\s*kh[áa]ch|kh[áa]ch\s*thanh\s*to[áa]n|bao\s*nhiêu|bao\s*nhieu|tổng\s*cộng|tong\s*cong|thống\s*kê|thong ke)/i

@@ -24,10 +24,14 @@ import { assistantTools, CLARIFICATIONS, HELP } from './assistant-tools'
 import {
   CAPABILITY_PATTERN,
   GREETING_PATTERN,
+  HELP_GENERIC_PATTERN,
+  HOW_TO_PATTERN,
   MAX_RANGE_DAYS,
   METRIC_PATTERN,
   WRITE_PATTERN,
+  resolveHelpTopic,
   resolveRange,
+  type HelpTopic,
   todayIn,
 } from './assistant-date-range'
 
@@ -55,6 +59,29 @@ function isOnlyTooWide(args: unknown): boolean {
   if (!isCalendarDay(fromDate) || !isCalendarDay(toDate)) return false
   const span = (Date.parse(String(toDate)) - Date.parse(String(fromDate))) / 86400000 + 1
   return span > 31
+}
+
+/**
+ * Trả lời hướng dẫn theo chủ đề.
+ *
+ * Phase 1 chỉ có 4 chủ đề trong `HELP`; chủ đề chưa viết nội dung thì nói rõ là chưa có thay vì
+ * trả nhầm sang câu giới thiệu năng lực (lỗi cũ). Phase 2 sẽ điền đủ 13 chủ đề.
+ */
+function helpResult(
+  topic: HelpTopic,
+  base: (tool: AssistantToolName, answer: string) => AssistantResult,
+): AssistantResult {
+  const entry = HELP[topic as keyof typeof HELP]
+  if (entry) {
+    return {
+      ...base('search_help_docs', entry.answer),
+      sources: [{ id: `assistant-help-${topic}`, title: entry.title, path: 'docs/assistant-mistral.md' }],
+    }
+  }
+  return base(
+    'search_help_docs',
+    `Tôi chưa có hướng dẫn viết sẵn cho mục "${topic}". Hiện tôi hướng dẫn được: nhập hàng, đơn mua, kiểm kê, công thức, ca quỹ, đặt bàn, tách hoá đơn, màn hình bếp, phiếu tính tiền, voucher, chuyển bàn và quyền riêng tư.`,
+  )
 }
 
 const money = (value: number) => `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)} VND`
@@ -115,23 +142,43 @@ export class AssistantService {
     if (GREETING_PATTERN.test(body.message.trim())) {
       return baseResult('clarify', CLARIFICATIONS.greeting)
     }
-    if (CAPABILITY_PATTERN.test(body.message) && !METRIC_PATTERN.test(body.message)) {
+
+    /*
+     * Thứ tự ưu tiên dưới đây là phần dễ sai nhất, và đã sai thật một lần.
+     *
+     * 1. THAO TÁC GHI — từ chối trước tiên. Không có tool ghi nào được cấp, nên để model "chọn" chỉ
+     *    tạo cơ hội nó chọn nhầm tool đọc.
+     * 2. SỐ LIỆU — trước phần hướng dẫn. "Đơn mua tháng này bao nhiêu" có chữ "đơn mua" (chủ đề
+     *    hướng dẫn) nhưng là câu hỏi SỐ, không phải câu hỏi cách làm.
+     * 3. HƯỚNG DẪN THEO CHỦ ĐỀ — "hướng dẫn nhập hàng" phải trả về cách nhập hàng, không phải câu
+     *    giới thiệu bản thân. Đây chính là lỗi người dùng báo.
+     * 4. NĂNG LỰC — chỉ khi câu hỏi thật sự về bản thân trợ lý.
+     */
+    if (WRITE_PATTERN.test(body.message)) {
+      return baseResult('clarify', CLARIFICATIONS.unsupported)
+    }
+
+    const asksMetric = METRIC_PATTERN.test(body.message)
+    const wantsHowTo = HOW_TO_PATTERN.test(body.message) || HELP_GENERIC_PATTERN.test(body.message.trim())
+    const helpTopic = resolveHelpTopic(body.message)
+    if (helpTopic && wantsHowTo && !asksMetric) {
+      return helpResult(helpTopic, baseResult)
+    }
+    /*
+     * Câu nêu chủ đề nhưng KHÔNG có dấu hiệu hỏi cách làm và cũng không phải câu số liệu:
+     * ví dụ "nhập hàng". Người dùng gõ một từ — trả về hướng dẫn của chủ đề đó là hữu ích hơn là
+     * bắt họ hỏi lại.
+     */
+    if (helpTopic && !asksMetric && body.message.trim().split(/\s+/).length <= 4) {
+      return helpResult(helpTopic, baseResult)
+    }
+    if (HELP_GENERIC_PATTERN.test(body.message.trim()) || (CAPABILITY_PATTERN.test(body.message) && !asksMetric)) {
       return {
         ...baseResult('search_help_docs', HELP.capabilities.answer),
         sources: [
           { id: 'assistant-help-capabilities', title: HELP.capabilities.title, path: 'docs/assistant-mistral.md' },
         ],
       }
-    }
-    /*
-     * Thao tác ghi bị từ chối trước khi gọi model: không có tool ghi nào được cấp, nên để model
-     * "chọn" chỉ tạo cơ hội nó chọn nhầm tool đọc.
-     */
-    if (WRITE_PATTERN.test(body.message)) {
-      // Không có tool ghi nào được cấp, nên mọi yêu cầu ghi bị từ chối — KHÔNG phụ thuộc việc câu
-      // đó có kèm từ khoá số liệu hay không. Trước đây điều kiện `&& !METRIC_PATTERN` khiến
-      // "Huỷ đơn 5 và hoàn tiền" lọt qua (chữ "tiền" từng khớp METRIC_PATTERN) rồi mới bị model xử lý.
-      return baseResult('clarify', CLARIFICATIONS.unsupported)
     }
 
     /*

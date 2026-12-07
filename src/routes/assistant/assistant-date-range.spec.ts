@@ -1,8 +1,11 @@
 import {
   CAPABILITY_PATTERN,
   GREETING_PATTERN,
+  HELP_GENERIC_PATTERN,
+  HOW_TO_PATTERN,
   METRIC_PATTERN,
   WRITE_PATTERN,
+  resolveHelpTopic,
   resolveRange,
   todayIn,
   MAX_RANGE_DAYS,
@@ -110,9 +113,25 @@ describe('nhận diện ý định không cần model', () => {
     }
   })
 
-  it.each(['trợ lý này làm được gì', 'hướng dẫn chuyển bàn', 'cách dùng hệ thống'])('"%s" là hỏi năng lực', (message) =>
+  it.each(['trợ lý này làm được gì', 'bạn là ai', 'có chức năng gì'])('"%s" là hỏi năng lực', (message) =>
     expect(CAPABILITY_PATTERN.test(message)).toBe(true),
   )
+
+  /*
+   * "hướng dẫn chuyển bàn" và "cách dùng hệ thống" TỪNG được coi là câu hỏi năng lực, và đó là lỗi:
+   * câu đầu phải trả về hướng dẫn chuyển bàn (lỗi người dùng báo với "hướng dẫn nhập hàng"), câu sau
+   * là hỏi chung nên đi nhánh capabilities. Tách ra để khoá đúng hành vi mới.
+   */
+  it('"hướng dẫn chuyển bàn" là chủ đề chuyển bàn, không phải năng lực', () => {
+    expect(CAPABILITY_PATTERN.test('hướng dẫn chuyển bàn')).toBe(false)
+    expect(resolveHelpTopic('hướng dẫn chuyển bàn')).toBe('transfer_table')
+  })
+
+  it('"cách dùng hệ thống" là hỏi chung, không nêu chủ đề', () => {
+    expect(CAPABILITY_PATTERN.test('cách dùng hệ thống')).toBe(false)
+    expect(HELP_GENERIC_PATTERN.test('cách dùng hệ thống')).toBe(true)
+    expect(resolveHelpTopic('cách dùng hệ thống')).toBeNull()
+  })
 
   it.each(['tạo đơn cho khách', 'tạo đơn hàng', 'huỷ đơn 5', 'hoàn tiền', 'thu tiền bàn 3'])(
     '"%s" là thao tác ghi',
@@ -134,5 +153,53 @@ describe('nhận diện ý định không cần model', () => {
     const message = 'hôm nay có bao nhiêu đơn hàng'
     expect(METRIC_PATTERN.test(message)).toBe(true)
     expect(WRITE_PATTERN.test(message) && !METRIC_PATTERN.test(message)).toBe(false)
+  })
+})
+
+describe('Phase 1: phân loại ý định — lỗi "hướng dẫn nhập hàng"', () => {
+  it('KHÔNG coi "hướng dẫn" trần là câu hỏi năng lực', () => {
+    // Đây là lỗi người dùng báo: câu này từng trả về "Tôi tra báo cáo doanh thu, top món…".
+    expect(CAPABILITY_PATTERN.test('hướng dẫn nhập hàng')).toBe(false)
+    expect(CAPABILITY_PATTERN.test('hướng dẫn')).toBe(false)
+  })
+
+  it('nhận đúng chủ đề nhập hàng từ nhiều cách nói', () => {
+    expect(resolveHelpTopic('hướng dẫn nhập hàng')).toBe('stock_receipt')
+    expect(resolveHelpTopic('nhập hàng thế nào')).toBe('stock_receipt')
+    expect(resolveHelpTopic('cách nhập kho nguyên liệu')).toBe('stock_receipt')
+    expect(resolveHelpTopic('lam sao tao phieu nhap hang')).toBe('stock_receipt')
+  })
+
+  it('nhận đúng các chủ đề vận hành khác', () => {
+    expect(resolveHelpTopic('hướng dẫn kiểm kê')).toBe('stocktake')
+    expect(resolveHelpTopic('đặt bàn như thế nào')).toBe('reservation')
+    expect(resolveHelpTopic('cách tách hoá đơn')).toBe('order_split')
+    expect(resolveHelpTopic('mở ca quỹ ra sao')).toBe('cash_shift')
+    expect(resolveHelpTopic('gửi bếp thế nào')).toBe('kitchen')
+    expect(resolveHelpTopic('công thức món ở đâu')).toBe('recipe')
+  })
+
+  it('KHÔNG nhận chủ đề khi câu là hỏi số liệu', () => {
+    // "đơn mua" là chủ đề hướng dẫn, nhưng "bao nhiêu" biến nó thành câu số liệu.
+    const message = 'đơn mua tháng này bao nhiêu'
+    expect(METRIC_PATTERN.test(message)).toBe(true)
+  })
+
+  it('"hướng dẫn" trần hoặc "cách dùng hệ thống" là hỏi chung, không phải chủ đề', () => {
+    expect(HELP_GENERIC_PATTERN.test('hướng dẫn')).toBe(true)
+    expect(HELP_GENERIC_PATTERN.test('cách dùng hệ thống')).toBe(true)
+    expect(resolveHelpTopic('hướng dẫn')).toBeNull()
+  })
+
+  it('câu hỏi năng lực thật vẫn được nhận', () => {
+    for (const message of ['làm được gì', 'bạn là ai', 'có chức năng gì', 'giúp được gì']) {
+      expect(CAPABILITY_PATTERN.test(message)).toBe(true)
+    }
+  })
+
+  it('câu hỏi cách làm được nhận diện', () => {
+    for (const message of ['hướng dẫn nhập hàng', 'làm sao tách hoá đơn', 'cách kiểm kê', 'quy trình đặt bàn']) {
+      expect(HOW_TO_PATTERN.test(message)).toBe(true)
+    }
   })
 })

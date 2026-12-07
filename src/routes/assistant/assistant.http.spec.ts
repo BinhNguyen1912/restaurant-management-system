@@ -150,12 +150,28 @@ describe('Assistant HTTP authorization integration (no external services)', () =
     expect(reports.overview).not.toHaveBeenCalled()
   })
 
-  it('chat-only STAFF still gets approved help, and the report tool is not offered', async () => {
+  it('chat-only STAFF still gets approved help without spending a model call', async () => {
+    // Từ Phase 1, câu hỏi "cách làm" đã có chủ đề thì trả lời trực tiếp từ nội dung đã duyệt.
+    const response = await post('staff', { message: 'Làm sao chuyển bàn?' }).expect(201)
+    expect(response.body.tool).toBe('search_help_docs')
+    expect(response.body.answer).toContain('chuyển bàn')
+    expect(response.body.usage).toEqual({ inputTokens: 0, outputTokens: 0 })
+    expect(provider.plan).not.toHaveBeenCalled()
+    expect(reports.overview).not.toHaveBeenCalled()
+  })
+
+  it('chat-only STAFF is never offered the report tool when the model IS consulted', async () => {
     provider.plan.mockResolvedValue({
-      call: { name: 'search_help_docs', args: { topic: 'transfer_table' } },
+      call: { name: 'search_help_docs', args: { topic: 'capabilities' } },
       usage: { inputTokens: 1, outputTokens: 1 },
     })
-    const response = await post('staff', { message: 'Làm sao chuyển bàn?' }).expect(201)
+    // Câu này không khớp nhánh tất định nào nên đi tới model; kiểm tool list được cấp.
+    /*
+     * Câu không khớp nhánh tất định nào → đi tới model. Model (giả) trả `search_help_docs` là tool
+     * HỢP LỆ với STAFF, nên 201 là đúng. Điều cần khẳng định ở đây chỉ là: danh sách tool được cấp
+     * KHÔNG chứa tool báo cáo.
+     */
+    const response = await post('staff', { message: 'Zyx qwerty plugh' }).expect(201)
     expect(response.body.tool).toBe('search_help_docs')
     const tools = provider.plan.mock.calls[0][0].tools.map((tool: any) => tool.name)
     expect(tools).not.toContain('get_revenue_summary')

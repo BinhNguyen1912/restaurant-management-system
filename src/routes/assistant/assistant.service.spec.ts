@@ -284,8 +284,13 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     harness.context.allowed = ['search_help_docs', 'clarify']
     const result = await harness.service.chat({ message: 'Làm sao chuyển bàn?' }, actor)
     expect(result.tool).toBe('search_help_docs')
-    // "Làm sao chuyển bàn" là câu hỏi hướng dẫn → phải tới model, không bị WRITE_PATTERN chặn.
-    expect(harness.provider.plan).toHaveBeenCalledTimes(1)
+    /*
+     * Từ Phase 1, "Làm sao chuyển bàn" khớp chủ đề `transfer_table` nên được trả lời TRỰC TIẾP bằng
+     * nội dung đã duyệt — không cần model và không tốn token. Đây là chủ ý: câu hỏi cách làm có
+     * đáp án cố định thì để model diễn giải chỉ thêm rủi ro nói sai.
+     */
+    expect(result.answer).toContain('chuyển bàn')
+    expect(harness.provider.plan).not.toHaveBeenCalled()
   })
 
   it('refuses a real write request before calling the model', async () => {
