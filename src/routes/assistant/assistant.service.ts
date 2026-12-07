@@ -206,6 +206,15 @@ export class AssistantService {
      * 4. NĂNG LỰC — chỉ khi câu hỏi thật sự về bản thân trợ lý.
      */
     const asksMetric = METRIC_PATTERN.test(body.message)
+    /*
+     * "Câu hỏi DỮ LIỆU" rộng hơn "câu hỏi doanh thu": gồm cả tiền mặt trong két và chi phí sổ cái.
+     *
+     * Lỗi đo được: "hao hụt tuần này" khớp chủ đề hướng dẫn `stocktake` (hao hụt là nghiệp vụ của
+     * kiểm kê) nên rơi vào nhánh hướng dẫn và trả CÁCH LÀM kiểm kê, trong khi người dùng hỏi SỐ hao
+     * hụt. Mọi nhánh hướng dẫn phải dùng biến này, không dùng `asksMetric`.
+     */
+    const asksDataQuestion =
+      asksMetric || CASH_MOVEMENT_PATTERN.test(body.message) || EXPENSE_PATTERN.test(body.message)
     const wantsHowToEarly = HOW_TO_PATTERN.test(body.message) || HELP_GENERIC_PATTERN.test(body.message.trim())
     const helpTopicEarly = resolveHelpTopic(body.message)
     /*
@@ -223,7 +232,7 @@ export class AssistantService {
 
     const wantsHowTo = HOW_TO_PATTERN.test(body.message) || HELP_GENERIC_PATTERN.test(body.message.trim())
     const helpTopic = resolveHelpTopic(body.message)
-    if (helpTopic && wantsHowTo && !asksMetric) {
+    if (helpTopic && wantsHowTo && !asksDataQuestion) {
       return helpResult(helpTopic, baseResult)
     }
     /*
@@ -231,10 +240,20 @@ export class AssistantService {
      * ví dụ "nhập hàng". Người dùng gõ một từ — trả về hướng dẫn của chủ đề đó là hữu ích hơn là
      * bắt họ hỏi lại.
      */
-    if (helpTopic && !asksMetric && body.message.trim().split(/\s+/).length <= 4) {
+    /*
+     * `asksMetric` phải bao gồm cả chi phí/tiền mặt, KHÔNG chỉ doanh thu.
+     *
+     * Lỗi đo được: "hao hụt tuần này" khớp chủ đề hướng dẫn `stocktake` (vì hao hụt là nghiệp vụ của
+     * kiểm kê) nên rơi vào nhánh hướng dẫn và trả cách làm kiểm kê — trong khi người dùng hỏi SỐ
+     * hao hụt. Cùng lỗi với "giá vốn" nếu sau này ai thêm từ khoá đó vào TOPIC_KEYWORDS.
+     */
+    if (helpTopic && !asksDataQuestion && body.message.trim().split(/\s+/).length <= 4) {
       return helpResult(helpTopic, baseResult)
     }
-    if (HELP_GENERIC_PATTERN.test(body.message.trim()) || (CAPABILITY_PATTERN.test(body.message) && !asksMetric)) {
+    if (
+      HELP_GENERIC_PATTERN.test(body.message.trim()) ||
+      (CAPABILITY_PATTERN.test(body.message) && !asksDataQuestion)
+    ) {
       return {
         ...baseResult('search_help_docs', HELP.capabilities.answer),
         sources: [

@@ -508,3 +508,34 @@ describe('Câu hỏi chi tiêu thật của người dùng', () => {
     expect(harness.cash.cashMovements).not.toHaveBeenCalled()
   })
 })
+
+describe('Câu hỏi dữ liệu không bị nhánh HƯỚNG DẪN nuốt', () => {
+  beforeEach(() => {
+    envConfig.ASSISTANT_ENABLED = 'on'
+    envConfig.ASSISTANT_PROVIDER = 'gemini'
+    envConfig.GEMINI_API_KEY = 'test-secret'
+  })
+
+  it('"hao hụt tuần này" là hỏi SỐ, không phải hỏi cách kiểm kê', async () => {
+    // "hao hụt" là từ khoá của chủ đề hướng dẫn `stocktake`, nhưng câu này hỏi số.
+    const harness = setup('get_expense_summary', { fromDate: '2026-12-07', toDate: '2026-12-07' })
+    harness.cash.ledgerExpenses.mockResolvedValue({ total: 1116000, lines: 18, byAccount: [] })
+    const result = await harness.service.chat({ message: 'hao hụt tuần này' }, actor)
+    expect(result.tool).toBe('get_expense_summary')
+    expect(result.answer).toContain('Chi phí ghi trong sổ cái')
+  })
+
+  it('"giá vốn tháng này" cũng là hỏi số', async () => {
+    const harness = setup('get_expense_summary', { fromDate: '2026-12-01', toDate: '2026-12-07' })
+    harness.cash.ledgerExpenses.mockResolvedValue({ total: 5, lines: 1, byAccount: [] })
+    const result = await harness.service.chat({ message: 'giá vốn tháng này' }, actor)
+    expect(result.tool).toBe('get_expense_summary')
+  })
+
+  it('nhưng "hướng dẫn kiểm kê" vẫn là hướng dẫn', async () => {
+    const harness = setup()
+    const result = await harness.service.chat({ message: 'hướng dẫn kiểm kê' }, actor)
+    expect(result.tool).toBe('search_help_docs')
+    expect(harness.cash.ledgerExpenses).not.toHaveBeenCalled()
+  })
+})
