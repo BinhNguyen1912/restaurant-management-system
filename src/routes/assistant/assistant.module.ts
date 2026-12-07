@@ -5,6 +5,7 @@ import { AssistantService } from './assistant.service'
 import { AssistantPolicyService } from './assistant-policy.service'
 import { AssistantBudgetService } from './assistant-budget.service'
 import { GeminiProvider } from './gemini.provider'
+import { AssistantCashRepo } from './assistant-cash.repo'
 import { MistralProvider } from './mistral.provider'
 import { AssistantProviderService } from './assistant-provider.service'
 
@@ -18,6 +19,7 @@ import { AssistantProviderService } from './assistant-provider.service'
     AssistantProviderService,
     GeminiProvider,
     MistralProvider,
+    AssistantCashRepo,
   ],
 })
 export class AssistantModule {}

@@ -188,6 +188,22 @@ function relativeRange(message: string, today: string): RangeResolution | null {
   }
   if (/\b(năm nay|this year)\b/.test(text)) return build(`${today.slice(0, 4)}-01-01`, today, 'năm nay', 'relative')
 
+  /*
+   * "tháng 11", "tháng 11/2026", "thang 11". Cố ý đứng SAU các mốc tương đối ở trên để "tháng này"/
+   * "tháng trước" không bị nhánh này bắt sai, và trước "N tháng vừa qua" để "3 tháng vừa qua" vẫn là
+   * khoảng trượt chứ không phải tháng 3.
+   */
+  const namedMonth = /\bth[áa]ng\s*(\d{1,2})(?:\s*[/\-]\s*(\d{4}))?\b/i.exec(text)
+  if (namedMonth) {
+    const month = Number(namedMonth[1])
+    if (month >= 1 && month <= 12) {
+      const year = namedMonth[2] ? Number(namedMonth[2]) : Number(today.slice(0, 4))
+      const first = `${year}-${pad(month)}-01`
+      const last = iso(new Date(Date.UTC(year, month, 0)))
+      return build(first, last, `tháng ${month}${namedMonth[2] ? `/${year}` : ''}`, 'relative')
+    }
+  }
+
   // "N ngày/tuần/tháng vừa qua" — vẫn hiểu, nhưng >31 ngày thì service hỏi lại thay vì tự cắt.
   const weeks = countBefore(/tuần|week/, text)
   if (weeks !== null && weeks > 0) {
@@ -311,3 +327,20 @@ export const WRITE_PATTERN =
 /** Dấu hiệu người dùng đang hỏi về SỐ LIỆU (doanh thu / đơn / món). */
 export const METRIC_PATTERN =
   /(doanh\s*thu|doanh\s*so|top\s*m[oó]n|b[aá]n\s*ch[aạ]y|đơn\s*h[aà]ng|don\s*hang|số\s*đơn|so\s*don|ho[áa]\s*đơn|hoa\s*don|ti[eề]n\s*kh[áa]ch|kh[áa]ch\s*thanh\s*to[áa]n|bao\s*nhiêu|bao\s*nhieu|tổng\s*cộng|tong\s*cong|thống\s*kê|thong ke)/i
+
+/**
+ * Câu hỏi về CHI TIÊU / THU CHI tiền mặt.
+ *
+ * Tách khỏi `METRIC_PATTERN` (doanh thu) vì đây là nguồn khác: `CashMovement` là tiền ra/vào két,
+ * còn doanh thu đọc từ sổ cái. Trước đây "đã chi những gì, tổng bao nhiêu" rơi vào nhánh số liệu
+ * nhưng không tool nào phục vụ được nên trả câu từ chối chung.
+ */
+export const CASH_MOVEMENT_PATTERN =
+  /(đã chi|da chi|chi (những )?gì|chi gi|chi bao nhiêu|chi bao nhieu|chi tiền|chi tien|ai chi|tiền mặt|tien mat|thu chi|két tiền|ket tien|quỹ tiền|quy tien|nhân viên chi|nhan vien chi|phiếu chi|phieu chi|hoá đơn chi|hoa don chi)/i
+
+/** Câu hỏi về CHI PHÍ nói chung (gồm giá vốn, hao hụt) — nguồn sổ cái. */
+export const EXPENSE_PATTERN =
+  /(chi phí|chi phi|giá vốn|gia von|cogs|hao hụt|hao hut|lãi gộp|lai gop|lợi nhuận|loi nhuan|lỗ|lỗ lãi|lo lai)/i
+
+/** Câu hỏi về NGƯỜI/NHÂN VIÊN làm gì trong ngày — cần dữ liệu người tạo. */
+export const STAFF_ACTIVITY_PATTERN = /(nhân viên|của ai|cua ai|ai chi|ai làm|ai lam|ai thu|người tạo|nguoi tao)/i

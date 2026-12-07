@@ -47,6 +47,34 @@ export const AssistantByItemSchema = z
  * "tách hoá đơn ở đâu" (model trả `order_split`) bị Zod từ chối và người dùng nhận
  * `Error.AssistantInvalidToolArguments` — lỗi 502 trông như hệ thống hỏng.
  */
+/**
+ * Khoản thu/chi tiền mặt trong kỳ. `detail` điều khiển mức chi tiết trả về: người quản lý hỏi
+ * "đã chi những gì" cần danh sách, còn hỏi "tổng bao nhiêu" chỉ cần số tổng.
+ */
+export const AssistantCashMovementsSchema = z
+  .object({
+    fromDate: day,
+    toDate: day,
+    detail: z.enum(['totals', 'list']),
+    type: z.enum(['ALL', 'IN', 'OUT']),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!AssistantRangeSchema.safeParse({ fromDate: value.fromDate, toDate: value.toDate }).success) {
+      ctx.addIssue({ code: 'custom', message: 'Range must be 1..31 days' })
+    }
+  })
+
+/** Chi phí theo sổ cái (COGS, hao hụt, chênh lệch quỹ, chi phí khác) — KHÁC tiền mặt trong két. */
+export const AssistantExpenseSummarySchema = z
+  .object({ fromDate: day, toDate: day })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!AssistantRangeSchema.safeParse({ fromDate: value.fromDate, toDate: value.toDate }).success) {
+      ctx.addIssue({ code: 'custom', message: 'Range must be 1..31 days' })
+    }
+  })
+
 export const AssistantHelpSchema = z
   .object({
     topic: z.enum([...(HELP_TOPIC_VALUES as unknown as [string, ...string[]]), 'capabilities']),
@@ -70,7 +98,13 @@ export const AssistantClarifySchema = z
   .strict()
 
 /** Tool thật sự model được phép gọi. */
-export type AssistantToolName = 'get_revenue_summary' | 'get_revenue_by_item' | 'search_help_docs' | 'clarify'
+export type AssistantToolName =
+  | 'get_revenue_summary'
+  | 'get_revenue_by_item'
+  | 'get_cash_movements'
+  | 'get_expense_summary'
+  | 'search_help_docs'
+  | 'clarify'
 
 /**
  * Nhãn của một lượt trả lời: một tool đã chạy, hoặc `chat` khi không cấp tool nào và model trả lời

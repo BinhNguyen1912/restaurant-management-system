@@ -26,7 +26,14 @@ function setup(tool: AssistantToolName = 'get_revenue_summary', args: unknown = 
     actor,
     branchId: 1,
     label: 'Chi nhánh A',
-    allowed: ['get_revenue_summary', 'get_revenue_by_item', 'search_help_docs', 'clarify'],
+    allowed: [
+      'get_revenue_summary',
+      'get_revenue_by_item',
+      'get_cash_movements',
+      'get_expense_summary',
+      'search_help_docs',
+      'clarify',
+    ],
   }
   const provider = {
     plan: jest
@@ -56,8 +63,18 @@ function setup(tool: AssistantToolName = 'get_revenue_summary', args: unknown = 
       ],
     }),
   }
-  const service = new AssistantService(provider as any, policy as any, budget as any, reports as any)
-  return { service, provider, policy, budget, reports, release, context }
+  const cash = {
+    cashMovements: jest.fn().mockResolvedValue({
+      totals: { cashIn: 0, cashOut: 0, net: 0, count: 0 },
+      byReason: [],
+      byStaff: [],
+      movements: [],
+    }),
+    ledgerExpenses: jest.fn().mockResolvedValue({ total: 0, lines: 0, byAccount: [] }),
+    activeBranchName: jest.fn().mockResolvedValue('Chi nhánh A'),
+  }
+  const service = new AssistantService(provider as any, policy as any, budget as any, reports as any, cash as any)
+  return { service, provider, policy, budget, reports, cash, release, context }
 }
 
 describe('Assistant schemas', () => {
@@ -304,7 +321,8 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     const harness = setup('clarify', { reason: 'unsupported' })
     const result = await harness.service.chat({ message: 'Huỷ đơn 5 và hoàn tiền' }, actor)
     expect(result.tool).toBe('clarify')
-    expect(result.answer).toContain('chưa thuộc')
+    // Câu từ chối mới nói rõ ĐÂY LÀ THAO TÁC GHI và chỉ đường, thay vì "chưa thuộc các công cụ".
+    expect(result.answer).toContain('thao tác ghi')
     expect(harness.provider.plan).not.toHaveBeenCalled()
     expect(harness.reports.overview).not.toHaveBeenCalled()
   })
@@ -407,5 +425,86 @@ describe('Chế độ chat tự do: hỏi gì trả lời nấy, KHÔNG bịa s�
     const result = await harness.service.chat({ message: 'kể chuyện vui' }, actor)
     expect(result.data).toBeNull()
     expect(result.sources).toEqual([])
+  })
+})
+
+describe('Câu hỏi chi tiêu thật của người dùng', () => {
+  beforeEach(() => {
+    envConfig.ASSISTANT_ENABLED = 'on'
+    envConfig.ASSISTANT_PROVIDER = 'gemini'
+    envConfig.GEMINI_API_KEY = 'test-secret'
+  })
+
+  const movementReport = {
+    totals: { cashIn: 0, cashOut: 170000, net: -170000, count: 2 },
+    byReason: [],
+    byStaff: [{ staffName: 'admin', cashIn: 0, cashOut: 170000, count: 2 }],
+    movements: [
+      {
+        id: 1,
+        shiftId: 1,
+        type: 'OUT' as const,
+        reason: 'Mua đá',
+        amount: 20000,
+        createdAt: '2026-11-25T01:35:00.000Z',
+        staffName: 'admin',
+        evidenceCount: 0,
+      },
+      {
+        id: 2,
+        shiftId: 1,
+        type: 'OUT' as const,
+        reason: 'Trả tiền trái cây',
+        amount: 150000,
+        createdAt: '2026-11-25T01:35:00.000Z',
+        staffName: 'admin',
+        evidenceCount: 1,
+      },
+    ],
+  }
+
+  const cashHarness = (message: string) => {
+    const harness = setup('get_cash_movements', {
+      fromDate: '2026-11-25',
+      toDate: '2026-11-25',
+      detail: 'list',
+      type: 'ALL',
+    })
+    harness.cash.cashMovements.mockResolvedValue(movementReport)
+    return { harness, message }
+  }
+
+  it('câu dài "báo cáo công việc... đã chi... tổng số tiền" trả về tiền mặt, không phải từ chối', async () => {
+    const { harness } = cashHarness(
+      'báo cáo công việc hôm nay của nhân viên , đã chi những gì , tổng số tiền bao nhiêu',
+    )
+    const result = await harness.service.chat({ message: 'ngày 25/11 đã chi những gì' }, actor)
+    expect(result.tool).toBe('get_cash_movements')
+    expect(result.answer).toContain('Tiền mặt trong két')
+    expect(result.answer).toContain('Mua đá')
+    expect(result.answer).toContain('170.000')
+  })
+
+  it('khi model trả clarify, service tự chuyển sang tool đúng theo câu hỏi', async () => {
+    // Đây là hành vi ĐÃ ĐO trên API thật: model nhỏ trả clarify(ambiguous_metric) cho câu dài.
+    const harness = setup('clarify', { reason: 'ambiguous_metric' })
+    harness.cash.cashMovements.mockResolvedValue(movementReport)
+    const result = await harness.service.chat({ message: 'ngày 25/11 đã chi những gì' }, actor)
+    expect(result.tool).toBe('get_cash_movements')
+    expect(harness.cash.cashMovements).toHaveBeenCalled()
+  })
+
+  it('câu chi phí đi đường sổ cái, không lẫn với tiền mặt', async () => {
+    const harness = setup('get_expense_summary', { fromDate: '2026-11-01', toDate: '2026-11-30' })
+    harness.cash.ledgerExpenses.mockResolvedValue({
+      total: 1022448148,
+      lines: 519,
+      byAccount: [{ code: 'COGS', name: 'Giá vốn hàng bán', amount: 1008180148, count: 295 }],
+    })
+    const result = await harness.service.chat({ message: 'giá vốn tháng 11' }, actor)
+    expect(result.tool).toBe('get_expense_summary')
+    expect(result.answer).toContain('Giá vốn')
+    // Không được đọc tiền mặt khi hỏi chi phí.
+    expect(harness.cash.cashMovements).not.toHaveBeenCalled()
   })
 })

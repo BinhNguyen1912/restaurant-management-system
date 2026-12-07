@@ -1,5 +1,7 @@
 import {
   CAPABILITY_PATTERN,
+  CASH_MOVEMENT_PATTERN,
+  EXPENSE_PATTERN,
   GREETING_PATTERN,
   HELP_GENERIC_PATTERN,
   HOW_TO_PATTERN,
@@ -288,5 +290,34 @@ describe('Phase 2: schema và tool dùng CHUNG một danh sách chủ đề', ()
     const { AssistantHelpSchema } = await import('./assistant.model')
     expect(AssistantHelpSchema.safeParse({ topic: 'lam_bay' }).success).toBe(false)
     expect(AssistantHelpSchema.safeParse({ topic: 'stock_receipt', extra: 1 }).success).toBe(false)
+  })
+})
+
+describe('Câu hỏi chi tiêu/tiền mặt được nhận diện', () => {
+  it('câu người dùng thật: báo cáo chi hôm nay', () => {
+    const q = 'báo cáo công việc hôm nay của nhân viên , đã chi những gì , tổng số tiền bao nhiêu'
+    // Đây là câu ĐÃ HỎNG: trước bản này nó trả "yêu cầu này chưa thuộc các công cụ được cấp".
+    expect(CASH_MOVEMENT_PATTERN.test(q)).toBe(true)
+    expect(METRIC_PATTERN.test(q)).toBe(true)
+  })
+
+  it.each([
+    'hôm nay đã chi những gì',
+    'tổng tiền mặt trong két còn bao nhiêu',
+    'ai chi tiền mua đá',
+    'thu chi hôm qua thế nào',
+    'nhân viên chi gì hôm nay',
+  ])('"%s" là câu về tiền mặt', (message) => {
+    expect(CASH_MOVEMENT_PATTERN.test(message)).toBe(true)
+  })
+
+  it.each(['giá vốn tháng này', 'hao hụt tuần trước', 'lãi gộp tháng 11', 'chi phí hôm nay'])(
+    '"%s" là câu về chi phí sổ cái',
+    (message) => expect(EXPENSE_PATTERN.test(message)).toBe(true),
+  )
+
+  it('câu doanh thu KHÔNG bị nhận thành câu tiền mặt', () => {
+    expect(CASH_MOVEMENT_PATTERN.test('doanh thu hôm nay bao nhiêu')).toBe(false)
+    expect(CASH_MOVEMENT_PATTERN.test('top 5 món bán chạy tháng này')).toBe(false)
   })
 })

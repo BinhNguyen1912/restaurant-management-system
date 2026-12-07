@@ -40,6 +40,38 @@ const definitions: Record<AssistantToolName, AssistantFunctionDeclaration> = {
       required: ['fromDate', 'toDate', 'sortBy', 'limit'],
     },
   },
+  get_cash_movements: {
+    name: 'get_cash_movements',
+    description:
+      'Thu/chi TIỀN MẶT trong két theo kỳ: tổng thu, tổng chi, danh sách từng khoản (lý do, số tiền, ai làm). Dùng khi hỏi "đã chi những gì", "chi bao nhiêu", "ai chi".',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        ...dates,
+        detail: {
+          type: 'STRING',
+          enum: ['totals', 'list'],
+          description: 'totals = chỉ số tổng; list = kèm từng khoản chi tiết.',
+        },
+        type: {
+          type: 'STRING',
+          enum: ['ALL', 'IN', 'OUT'],
+          description: 'ALL = cả thu và chi; OUT = chỉ khoản chi; IN = chỉ khoản thu.',
+        },
+      },
+      required: ['fromDate', 'toDate', 'detail', 'type'],
+    },
+  },
+  get_expense_summary: {
+    name: 'get_expense_summary',
+    description:
+      'Chi phí ghi trong SỔ CÁI theo kỳ (giá vốn, hao hụt, chênh lệch quỹ, chi phí khác). KHÁC tiền mặt trong két — không cộng hai nguồn này với nhau.',
+    parameters: {
+      type: 'OBJECT',
+      properties: dates,
+      required: ['fromDate', 'toDate'],
+    },
+  },
   search_help_docs: {
     name: 'search_help_docs',
     description:
@@ -251,11 +283,11 @@ export const CLARIFICATIONS = {
   ambiguous_metric:
     'Bạn muốn xem doanh thu thuần, tiền khách thanh toán hay lợi nhuận? Tôi hỗ trợ báo cáo doanh thu, chưa hỗ trợ kết luận lợi nhuận.',
   unsupported:
-    'Yêu cầu này chưa thuộc các công cụ được cấp cho bạn. Bản đầu chỉ tra báo cáo doanh thu/top món khi có quyền và hướng dẫn ngắn; không tạo, sửa, thanh toán hoặc huỷ giao dịch.',
+    'Việc này là thao tác ghi (tạo/sửa/huỷ/thu chi), nên tôi không thực hiện thay. Bạn làm trên màn hình tương ứng của hệ thống; nếu muốn biết cách làm, hỏi tôi "hướng dẫn <việc đó>".',
   missing_scope:
     'Bạn hãy chọn chi nhánh ở trường branchId hoặc nêu rõ muốn xem phạm vi nào. Chỉ ADMIN được chọn phạm vi khác chi nhánh tài khoản.',
   no_permission:
-    'Tài khoản của bạn không có quyền xem báo cáo doanh thu, nên tôi không tra số này. Vui lòng liên hệ quản lý nếu cần quyền xem báo cáo.',
+    'Tài khoản của bạn không có quyền xem số liệu này, nên tôi không tra. Vui lòng liên hệ quản lý nếu cần quyền.',
   range_too_wide:
     'Khoảng ngày vượt quá 31 ngày nên tôi chưa tra. Bạn chọn một khoảng tối đa 31 ngày (hoặc xem chi tiết ở màn hình Báo cáo doanh thu).',
   /*

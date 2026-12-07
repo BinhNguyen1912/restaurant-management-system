@@ -13,7 +13,9 @@ import { AssistantPolicyService } from './assistant-policy.service'
 import { AssistantBudgetService } from './assistant-budget.service'
 import {
   AssistantByItemSchema,
+  AssistantCashMovementsSchema,
   AssistantClarifySchema,
+  AssistantExpenseSummarySchema,
   AssistantHelpSchema,
   AssistantRangeSchema,
   AssistantRequest,
@@ -21,8 +23,11 @@ import {
   AssistantToolName,
 } from './assistant.model'
 import { assistantTools, CLARIFICATIONS, HELP } from './assistant-tools'
+import { AssistantCashRepo } from './assistant-cash.repo'
 import {
   CAPABILITY_PATTERN,
+  CASH_MOVEMENT_PATTERN,
+  EXPENSE_PATTERN,
   GREETING_PATTERN,
   HELP_GENERIC_PATTERN,
   HOW_TO_PATTERN,
@@ -38,9 +43,39 @@ import {
 const schemas = {
   get_revenue_summary: AssistantRangeSchema,
   get_revenue_by_item: AssistantByItemSchema,
+  get_cash_movements: AssistantCashMovementsSchema,
+  get_expense_summary: AssistantExpenseSummarySchema,
   search_help_docs: AssistantHelpSchema,
   clarify: AssistantClarifySchema,
 }
+
+/**
+ * Chọn tool đọc SỐ LIỆU từ chính câu hỏi, không phụ thuộc model.
+ *
+ * Thứ tự kiểm là thứ tự đúng về nghiệp vụ: tiền mặt trong két TRƯỚC chi phí sổ cái, vì câu
+ * "đã chi những gì" nói về khoản ra khỏi két, không phải giá vốn.
+ */
+function pickMetricTool(message: string): AssistantToolName | null {
+  if (CASH_MOVEMENT_PATTERN.test(message)) return 'get_cash_movements'
+  if (EXPENSE_PATTERN.test(message)) return 'get_expense_summary'
+  if (/top\s*m[oó]n|b[aá]n\s*ch[aạ]y/i.test(message)) return 'get_revenue_by_item'
+  if (METRIC_PATTERN.test(message)) return 'get_revenue_summary'
+  return null
+}
+
+/**
+ * Tool nhận kỳ ngày từ SERVICE, không từ model.
+ *
+ * Bản trước chỉ có 2 tool báo cáo trong danh sách này; khi thêm tool tiền mặt/chi phí mà quên cập
+ * nhật, model tự bịa ngày (đo được: hỏi "tháng 11" nó trả `2023-11-01`) và người dùng nhận số của
+ * kỳ khác. Mọi tool có `fromDate`/`toDate` phải nằm ở đây.
+ */
+const TOOLS_WITH_DATES: ReadonlySet<AssistantToolName> = new Set<AssistantToolName>([
+  'get_revenue_summary',
+  'get_revenue_by_item',
+  'get_cash_movements',
+  'get_expense_summary',
+])
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const isCalendarDay = (value: unknown) => {
@@ -86,6 +121,19 @@ function helpResult(
   )
 }
 
+/**
+ * Biên ngày tuyệt đối từ `yyyy-MM-dd`, cắt theo giờ Việt Nam.
+ *
+ * Dùng `+07:00` tường minh thay vì `new Date('...T00:00:00')`: chuỗi không có offset được hiểu theo
+ * timezone của TIẾN TRÌNH, nên một container chạy UTC sẽ lệch 7 tiếng và "hôm nay" mất buổi tối.
+ */
+function rangeBounds(fromDate: string, toDate: string): { gte: Date; lte: Date } {
+  return {
+    gte: new Date(`${fromDate}T00:00:00.000+07:00`),
+    lte: new Date(`${toDate}T23:59:59.999+07:00`),
+  }
+}
+
 const money = (value: number) => `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)} VND`
 
 @Injectable()
@@ -95,6 +143,7 @@ export class AssistantService {
     private readonly policy: AssistantPolicyService,
     private readonly budget: AssistantBudgetService,
     private readonly reports: ReportsService,
+    private readonly cash: AssistantCashRepo,
   ) {}
 
   async chat(body: AssistantRequest, actor: AccessTokenPayload): Promise<AssistantResult> {
@@ -199,10 +248,21 @@ export class AssistantService {
      * with a fixed "no permission" message BEFORE spending an upstream call. Without this, the
      * model tends to fall back to an unrelated help topic, which reads as an answer but isn't one.
      */
-    const asksForRevenue = METRIC_PATTERN.test(body.message)
-    const canReadReports =
-      initial.allowed.includes('get_revenue_summary') || initial.allowed.includes('get_revenue_by_item')
-    if (asksForRevenue && !canReadReports) {
+    /*
+     * Chặn khi người dùng hỏi số liệu mà KHÔNG có tool đọc nào phục vụ được.
+     *
+     * Bản trước chỉ kiểm 2 tool doanh thu, nên một câu về tiền mặt ("đã chi những gì") vẫn bị chặn
+     * dù tài khoản có quyền xem ca quỹ — người dùng nhận "không có quyền" trong khi họ CÓ quyền với
+     * đúng loại dữ liệu họ hỏi. Giờ kiểm theo tool mà câu hỏi cần.
+     */
+    const intendedTool = pickMetricTool(body.message)
+    const asksForData = intendedTool !== null
+    const canReadIntended = intendedTool ? initial.allowed.includes(intendedTool) : false
+    if (asksForData && !canReadIntended) {
+      /*
+       * Nếu tài khoản có tool đọc khác, nói rõ họ thiếu quyền với LOẠI dữ liệu này, thay vì câu
+       * chung "không có quyền xem số liệu" — người dùng cần biết xin quyền gì.
+       */
       return baseResult('clarify', CLARIFICATIONS.no_permission)
     }
 
@@ -236,7 +296,19 @@ export class AssistantService {
        *    nên nếu cấp tool cho câu "cách nấu phở" thì nó sẽ biến thành lời gọi tra cứu, và tệ hơn
        *    là model có thể nhét số bịa vào câu trả lời. Không tool, không dữ liệu, không bịa số.
        */
-      const needsReportTool = METRIC_PATTERN.test(body.message)
+      /*
+       * Ba nhóm câu hỏi SỐ LIỆU, và mỗi nhóm cần tool khác nhau:
+       *  - tiền mặt trong két ("đã chi những gì", "ai chi", "két còn bao nhiêu") → `get_cash_movements`
+       *  - chi phí sổ cái ("giá vốn", "hao hụt", "lãi gộp") → `get_expense_summary`
+       *  - doanh thu/món → hai tool báo cáo
+       *
+       * Nhóm tiền mặt phải nhận diện TRƯỚC `METRIC_PATTERN` chung: câu "báo cáo công việc hôm nay của
+       * nhân viên, đã chi những gì" không có chữ "doanh thu" nên trước đây nó vẫn vào nhánh số liệu
+       * nhưng không tool nào phục vụ, dẫn tới câu từ chối chung.
+       */
+      const asksCashMovement = CASH_MOVEMENT_PATTERN.test(body.message)
+      const asksExpense = EXPENSE_PATTERN.test(body.message) && !asksCashMovement
+      const needsReportTool = METRIC_PATTERN.test(body.message) || asksCashMovement || asksExpense
       const toolsForTurn = needsReportTool ? assistantTools(initial.allowed) : []
       const turn = await this.provider.plan({
         provider,
@@ -251,12 +323,26 @@ export class AssistantService {
               `Hôm nay là ${businessToday}, múi giờ Asia/Ho_Chi_Minh. Khoảng ngày tính cả hai đầu, tối đa ${MAX_RANGE_DAYS} ngày.`,
               ...(resolved?.range
                 ? [
-                    `Kỳ ngày đã được hệ thống xác định sẵn: fromDate=${resolved.range.fromDate}, toDate=${resolved.range.toDate}. Dùng CHÍNH XÁC hai giá trị này cho công cụ báo cáo; không tự tính lại ngày.`,
+                    `Kỳ ngày đã được hệ thống xác định sẵn: fromDate=${resolved.range.fromDate}, toDate=${resolved.range.toDate} (người dùng nói "${resolved.range.label}"). Dùng CHÍNH XÁC hai giá trị này cho MỌI công cụ có ngày; không tự tính lại.`,
+                    'Vì kỳ ngày đã có sẵn, TUYỆT ĐỐI không gọi clarify reason=missing_dates. Hãy chọn công cụ khớp với việc người dùng hỏi.',
                   ]
                 : []),
-              'Không có lịch sử hội thoại. Nếu tham chiếu câu trước, thiếu ngày cho câu mơ hồ, hãy gọi clarify.',
-              'Hôm nay/hôm qua/tuần này/tháng này được quy đổi theo ngày nêu trên. Không có kỳ thì hỏi lại.',
-              'Mọi yêu cầu tạo/sửa/xoá/huỷ/đặt bàn/thu tiền/hoàn tiền, truy vấn hồ sơ khách hoặc SQL đều gọi clarify unsupported.',
+              'Không có lịch sử hội thoại. Nếu tham chiếu câu trước, hãy gọi clarify.',
+              // Chỉ hỏi ngày khi hệ thống CHƯA xác định được kỳ. Nếu đã có `resolved.range` thì câu này
+              // mâu thuẫn với chỉ dẫn phía trên và làm model gọi `missing_dates` (đã đo được).
+              ...(resolved?.range
+                ? []
+                : ['Hôm nay/hôm qua/tuần này/tháng này được quy đổi theo ngày nêu trên. Không có kỳ thì hỏi lại.']),
+              /*
+               * Câu này TỪNG viết "Mọi yêu cầu tạo/sửa/xoá/huỷ/đặt bàn/thu tiền/hoàn tiền ... đều gọi
+               * clarify unsupported". Nó dụ model: câu hỏi "đã CHI những gì, tổng số TIỀN bao nhiêu"
+               * có chữ "chi"/"tiền" nên model chọn `clarify(unsupported)` dù người dùng chỉ hỏi số liệu.
+               * Đo được trên API thật, không phải suy đoán.
+               *
+               * Giờ chỉ thị theo HÀNH ĐỘNG, không theo từ khoá: câu hỏi ĐỌC số liệu thì gọi tool đọc;
+               * chỉ khi người dùng yêu cầu THỰC HIỆN thay đổi mới gọi clarify unsupported.
+               */
+              'Chỉ gọi clarify unsupported khi người dùng YÊU CẦU BẠN THỰC HIỆN một thay đổi (tạo, sửa, xoá, huỷ, thu tiền, hoàn tiền). Câu hỏi ĐỌC số liệu — kể cả có chữ "chi", "tiền", "nhân viên" — phải gọi công cụ đọc tương ứng, không phải clarify.',
               'Không có công cụ thì không có quyền: không dùng công cụ khác để lách quyền. Lợi nhuận không đồng nghĩa doanh thu.',
               'Nếu người dùng hỏi số liệu mà công cụ tương ứng KHÔNG có trong danh sách được cấp, hãy gọi clarify với reason=no_permission. Không thay bằng hướng dẫn khác.',
               'Scope đã được server xác minh ngoài model. Không đưa userId, branchId, role, URL, SQL vào tham số.',
@@ -297,7 +383,7 @@ export class AssistantService {
        * (doanh thu hay top món, sắp theo gì, bao nhiêu dòng); ngày là của service.
        */
       const rawArgs =
-        resolved?.range && (tool === 'get_revenue_summary' || tool === 'get_revenue_by_item')
+        resolved?.range && TOOLS_WITH_DATES.has(tool)
           ? {
               ...(turn.call.args as Record<string, unknown>),
               fromDate: resolved.range.fromDate,
@@ -319,6 +405,27 @@ export class AssistantService {
       ) {
         tool = 'clarify'
         parsed = schemas.clarify.safeParse({ reason: 'range_too_wide' })
+      }
+      /*
+       * Sửa tất định khi model chọn `clarify` cho một câu mà SERVICE đã biết rõ người dùng muốn gì.
+       *
+       * Đo được: câu "báo cáo công việc hôm nay của nhân viên, đã chi những gì, tổng số tiền bao nhiêu"
+       * làm model nhỏ trả `clarify(ambiguous_metric)` — nó thấy nhiều ý trong một câu. Nhưng ý định
+       * đã rõ: có "chi" + "tiền" thì là hỏi tiền mặt trong két; có "giá vốn"/"hao hụt" thì là chi phí
+       * sổ cái. Không có lý do bắt người dùng hỏi lại khi hệ thống đã phân loại được.
+       */
+      if (tool === 'clarify' && parsed.success) {
+        const reason = (parsed.data as { reason: string }).reason
+        const redirect = reason === 'ambiguous_metric' || reason === 'unsupported' ? pickMetricTool(body.message) : null
+        if (redirect && initial.allowed.includes(redirect)) {
+          tool = redirect
+          parsed = schemas[redirect].safeParse({
+            fromDate: resolved?.range?.fromDate ?? businessToday,
+            toDate: resolved?.range?.toDate ?? businessToday,
+            ...(redirect === 'get_revenue_by_item' ? { sortBy: 'revenue', limit: 5 } : {}),
+            ...(redirect === 'get_cash_movements' ? { detail: 'list', type: 'ALL' } : {}),
+          })
+        }
       }
       if (!parsed.success) throw new BadGatewayException('Error.AssistantInvalidToolArguments')
       const context = await this.policy.assertTool(actor, body.branchId, tool)
@@ -385,6 +492,79 @@ export class AssistantService {
         result.sources = [
           { id: 'revenue-by-item', title: 'Báo cáo doanh thu theo món', path: '/reports/revenue/by-item' },
         ]
+      } else if (tool === 'get_cash_movements') {
+        const args = AssistantCashMovementsSchema.parse(parsed.data)
+        const bounds = rangeBounds(args.fromDate, args.toDate)
+        const report = await this.cash.cashMovements(bounds.gte, bounds.lte, context.branchId)
+        const filtered =
+          args.type === 'ALL' ? report.movements : report.movements.filter((row) => row.type === args.type)
+        const cashIn = filtered.filter((r) => r.type === 'IN').reduce((sum, r) => sum + r.amount, 0)
+        const cashOut = filtered.filter((r) => r.type === 'OUT').reduce((sum, r) => sum + r.amount, 0)
+        const data = {
+          fromDate: args.fromDate,
+          toDate: args.toDate,
+          type: args.type,
+          cashIn,
+          cashOut,
+          net: cashIn - cashOut,
+          count: filtered.length,
+          movements: args.detail === 'list' ? filtered : undefined,
+        }
+        result.data = data
+        /*
+         * Câu trả lời LUÔN nêu rõ nguồn ("tiền mặt trong két") vì đây mới là một phần chi phí của
+         * quán. Trộn nó với `get_expense_summary` (sổ cái) thành một con số là kiểu sai tệ nhất:
+         * vẫn trả lời trơn tru nhưng cộng hai nguồn khác bản chất.
+         */
+        const lines = [
+          `Phạm vi: ${context.label}. Kỳ ${args.fromDate} đến ${args.toDate}.`,
+          `Tiền mặt trong két — thu: ${money(cashIn)}, chi: ${money(cashOut)}, chênh: ${money(cashIn - cashOut)} (${filtered.length} khoản).`,
+        ]
+        if (args.detail === 'list') {
+          if (filtered.length === 0) {
+            lines.push('Không có khoản thu/chi tiền mặt nào trong kỳ.')
+          } else {
+            lines.push('Chi tiết:')
+            for (const row of filtered.slice(0, 20)) {
+              const when = row.createdAt.slice(11, 16)
+              const who = row.staffName ?? 'không rõ'
+              lines.push(
+                `- ${row.type === 'IN' ? 'Thu' : 'Chi'} ${money(row.amount)} — ${row.reason} (${when}, ${who})`,
+              )
+            }
+            if (filtered.length > 20) lines.push(`… và ${filtered.length - 20} khoản nữa.`)
+          }
+        }
+        lines.push('Đây chỉ là tiền mặt ra/vào két; chi phí như giá vốn hay hao hụt nằm ở sổ cái, hỏi riêng để xem.')
+        result.answer = lines.join('\n')
+        result.sources = [
+          { id: 'cash-movements', title: 'Thu/chi tiền mặt trong ca (CashMovement)', path: '/cash-shifts' },
+        ]
+      } else if (tool === 'get_expense_summary') {
+        const args = AssistantExpenseSummarySchema.parse(parsed.data)
+        const bounds = rangeBounds(args.fromDate, args.toDate)
+        const report = await this.cash.ledgerExpenses(bounds.gte, bounds.lte, context.branchId)
+        result.data = {
+          fromDate: args.fromDate,
+          toDate: args.toDate,
+          total: report.total,
+          lines: report.lines,
+          byAccount: report.byAccount,
+        }
+        const lines = [
+          `Phạm vi: ${context.label}. Kỳ ${args.fromDate} đến ${args.toDate}.`,
+          `Chi phí ghi trong sổ cái: ${money(report.total)} (${report.lines} dòng bút toán).`,
+        ]
+        if (report.byAccount.length === 0) {
+          lines.push('Chưa có bút toán chi phí nào được ghi trong kỳ.')
+        } else {
+          for (const row of report.byAccount.slice(0, 10)) {
+            lines.push(`- ${row.name} (${row.code}): ${money(row.amount)} — ${row.count} dòng`)
+          }
+        }
+        lines.push('Nguồn là sổ cái, không phải tiền mặt trong két — hai con số này khác nhau về bản chất.')
+        result.answer = lines.join('\n')
+        result.sources = [{ id: 'ledger-expenses', title: 'Sổ cái — tài khoản chi phí', path: '/ledger' }]
       } else if (tool === 'search_help_docs') {
         const { topic } = AssistantHelpSchema.parse(parsed.data)
         result.answer =

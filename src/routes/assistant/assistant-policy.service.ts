@@ -3,9 +3,23 @@ import { PrismaService } from '@/shared/service/prisma.service'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
 import { AssistantToolName } from './assistant.model'
 
+/**
+ * Quyền tối thiểu cho từng tool, khớp CHÍNH XÁC `method:path` của route mà tool đó thay thế.
+ *
+ * `get_cash_movements` dùng `GET /cash-shifts`: đó là route màn Ca & két, nơi STAFF và ADMIN đều
+ * có quyền xem ca của chi nhánh mình. Cố ý KHÔNG đòi `GET /ledger` — sổ cái là của ADMIN/KE_TOAN,
+ * và khoản thu/chi tiền mặt trong ca là việc vận hành hằng ngày mà thu ngân phải xem được.
+ *
+ * `get_expense_summary` dùng `GET /ledger/entries`: đây là path THẬT của nhật ký sổ cái (controller
+ * `@Controller('ledger')` + `@Get('entries')`). Bản đầu ghi `/ledger` — một path không tồn tại trong
+ * bảng Permission, nên tool luôn bị từ chối dù người dùng có quyền. Bài học: path trong TOOL_PATHS
+ * phải khớp chính xác route thật, không phải tên module.
+ */
 const TOOL_PATHS: Partial<Record<AssistantToolName, string>> = {
   get_revenue_summary: '/reports/revenue',
   get_revenue_by_item: '/reports/revenue/by-item',
+  get_cash_movements: '/cash-shifts',
+  get_expense_summary: '/ledger/entries',
 }
 export interface AssistantContext {
   actor: AccessTokenPayload

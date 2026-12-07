@@ -18,6 +18,7 @@ import { AssistantController } from './assistant.controller'
 import { AssistantService } from './assistant.service'
 import { AssistantPolicyService } from './assistant-policy.service'
 import { AssistantProviderService } from './assistant-provider.service'
+import { AssistantCashRepo } from './assistant-cash.repo'
 import { AssistantBudgetService } from './assistant-budget.service'
 import { ReportsService } from '@/routes/reports/reports.service'
 import { PrismaService } from '@/shared/service/prisma.service'
@@ -65,6 +66,19 @@ describe('Assistant HTTP authorization integration (no external services)', () =
         { provide: PrismaService, useValue: prisma },
         { provide: AssistantProviderService, useValue: provider },
         { provide: ReportsService, useValue: reports },
+        {
+          provide: AssistantCashRepo,
+          useValue: {
+            cashMovements: jest.fn(async () => ({
+              totals: { cashIn: 0, cashOut: 0, net: 0, count: 0 },
+              byReason: [],
+              byStaff: [],
+              movements: [],
+            })),
+            ledgerExpenses: jest.fn(async () => ({ total: 0, lines: 0, byAccount: [] })),
+            activeBranchName: jest.fn(async () => 'Branch A'),
+          },
+        },
         { provide: AssistantBudgetService, useValue: { claim: jest.fn(async () => async () => {}) } },
         { provide: TokenService, useValue: { VerifyAccessToken: jest.fn(async (token) => tokens[token] ?? null) } },
         { provide: PaymentApiKeyGuard, useValue: { canActivate: jest.fn(() => false) } },
