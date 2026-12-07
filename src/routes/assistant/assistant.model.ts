@@ -52,6 +52,10 @@ export const AssistantClarifySchema = z
       'missing_scope',
       'no_permission',
       'range_too_wide',
+      // Câu chào hỏi / trò chuyện xã giao: KHÔNG phải yêu cầu không hỗ trợ.
+      'greeting',
+      // Câu hỏi ngoài phạm vi nhưng không phải thao tác ghi (thời tiết, kiến thức chung…).
+      'off_topic',
     ]),
   })
   .strict()

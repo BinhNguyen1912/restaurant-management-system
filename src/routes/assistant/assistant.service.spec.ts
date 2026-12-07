@@ -93,7 +93,14 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     expect(result.answer).toContain('11.000.000 VND')
     expect(result.scope.branchId).toBe(1)
     expect(result.privacy).toEqual({ businessDataSentToModel: false, historyStored: false })
-    expect(reports.overview).toHaveBeenCalledWith({ ...range, branchId: 1 }, actor)
+    // Kỳ ngày do SERVICE quyết định (từ câu "hôm nay"), không lấy ngày model bịa trong fake args.
+    expect(reports.overview).toHaveBeenCalledWith(
+      { ...range, branchId: 1, fromDate: expect.any(String), toDate: expect.any(String) },
+      actor,
+    )
+    const sentArgs = reports.overview.mock.calls[0][0] as { fromDate: string; toDate: string }
+    expect(sentArgs.fromDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(sentArgs.fromDate).toBe(sentArgs.toDate)
     expect(provider.plan).toHaveBeenCalledTimes(1)
     const upstream = JSON.stringify(provider.plan.mock.calls[0][0])
     expect(upstream).not.toContain('10000000')
@@ -128,13 +135,16 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     expect(budget.claim).not.toHaveBeenCalled()
   })
 
-  it('accepts explicit Vibe budget consent without declaring API Free mode', async () => {
+  it('answers a capability question without spending an upstream call', async () => {
     envConfig.ASSISTANT_PROVIDER = 'mistral'
     envConfig.MISTRAL_BUDGET_SOURCE = 'vibe'
     const { service, provider } = setup('search_help_docs', { topic: 'capabilities' })
     const result = await service.chat({ message: 'Làm được gì?' }, actor)
     expect(result.budgetSource).toBe('vibe')
-    expect(provider.plan).toHaveBeenCalledTimes(1)
+    expect(result.tool).toBe('search_help_docs')
+    // Câu hỏi năng lực là hằng số trong code: không cần model, không tốn token.
+    expect(provider.plan).not.toHaveBeenCalled()
+    expect(result.usage).toEqual({ inputTokens: 0, outputTokens: 0 })
   })
 
   it('does not substitute a configured Gemini key when selected Mistral key is missing', async () => {
@@ -184,7 +194,8 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     const harness = setup('get_revenue_summary', range)
     // Allowed list excludes the report tool, but the fake provider returns it anyway.
     harness.context.allowed = ['search_help_docs', 'clarify']
-    await expect(harness.service.chat({ message: 'Cho tôi hướng dẫn chuyển bàn' }, actor)).rejects.toThrow(
+    // Câu này không khớp nhánh tất định nào, nên nó ĐI TỚI model; model trả tool không được cấp.
+    await expect(harness.service.chat({ message: 'Xem giúp tôi số liệu tháng 11' }, actor)).rejects.toThrow(
       'Error.PermissionDenied',
     )
     expect(harness.reports.overview).not.toHaveBeenCalled()
@@ -273,7 +284,45 @@ describe('AssistantService (no real model/DB/Redis)', () => {
     harness.context.allowed = ['search_help_docs', 'clarify']
     const result = await harness.service.chat({ message: 'Làm sao chuyển bàn?' }, actor)
     expect(result.tool).toBe('search_help_docs')
+    // "Làm sao chuyển bàn" là câu hỏi hướng dẫn → phải tới model, không bị WRITE_PATTERN chặn.
     expect(harness.provider.plan).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a real write request before calling the model', async () => {
+    const harness = setup('clarify', { reason: 'unsupported' })
+    const result = await harness.service.chat({ message: 'Huỷ đơn 5 và hoàn tiền' }, actor)
+    expect(result.tool).toBe('clarify')
+    expect(result.answer).toContain('chưa thuộc')
+    expect(harness.provider.plan).not.toHaveBeenCalled()
+    expect(harness.reports.overview).not.toHaveBeenCalled()
+  })
+
+  it.each(['alo', 'chào', 'hello', 'bot ơi'])('greets "%s" with a real greeting, not a refusal', async (message) => {
+    const harness = setup()
+    const result = await harness.service.chat({ message }, actor)
+    expect(result.tool).toBe('clarify')
+    expect(result.answer).toContain('Chào bạn')
+    expect(result.answer).not.toContain('chưa thuộc')
+    expect(harness.provider.plan).not.toHaveBeenCalled()
+  })
+
+  it('understands "hôm nay" without asking the user for a date', async () => {
+    const harness = setup('get_revenue_summary', range)
+    const result = await harness.service.chat({ message: 'Hôm nay có bao nhiêu đơn hàng' }, actor)
+    expect(result.tool).toBe('get_revenue_summary')
+    expect(result.answer).not.toContain('Bạn muốn xem ngày')
+    // Ngày do service tính; model không được quyết định.
+    const args = harness.provider.plan.mock.calls[0][0].systemInstruction as string
+    expect(args).toContain('Kỳ ngày đã được hệ thống xác định sẵn')
+  })
+
+  it('names the 31-day limit for "7 tuần vừa qua" instead of silently narrowing', async () => {
+    const harness = setup()
+    const result = await harness.service.chat({ message: '7 tuần vừa qua' }, actor)
+    expect(result.tool).toBe('clarify')
+    expect(result.answer).toContain('31 ngày')
+    expect(harness.provider.plan).not.toHaveBeenCalled()
+    expect(harness.reports.overview).not.toHaveBeenCalled()
   })
 
   it('turns an over-wide report range into a fixed clarification instead of an error', async () => {

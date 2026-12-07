@@ -1,0 +1,238 @@
+/**
+ * Phân tích câu hỏi ngày/kỳ bằng TIẾNG VIỆT, tất định, không dùng model.
+ *
+ * Vì sao phải làm ở đây: model nhỏ (mistral-small) đọc "hôm nay" thành câu hỏi thiếu ngày và
+ * "7 tuần vừa qua" thành khoảng >31 ngày rồi hỏi lại — đo được trên trình duyệt. Việc đổi
+ * "hôm nay" → 2026-12-06 là bài toán chuỗi, không phải bài toán suy luận: làm bằng regex thì đúng
+ * 100% trên các mẫu đã biết, tốn 0 token, và không phụ thuộc model nào.
+ *
+ * Nguyên tắc: chỉ nhận những mẫu DIỄN ĐẠT RÕ. Câu mơ hồ vẫn để `unresolved` để service hỏi lại —
+ * đoán bừa một khoảng ngày rồi báo số tiền là kiểu sai tệ nhất.
+ */
+
+export interface ResolvedRange {
+  fromDate: string
+  toDate: string
+  /** Mô tả để trả lời người dùng, ví dụ "hôm nay", "7 tuần vừa qua". */
+  label: string
+  /** `true` khi khoảng dài hơn giới hạn cho phép — service phải hỏi lại, không tự cắt. */
+  tooWide: boolean
+  source: 'relative' | 'explicit'
+}
+
+export interface RangeResolution {
+  /** Khoảng đã hiểu được và nằm trong giới hạn. */
+  range?: ResolvedRange
+  /** Hiểu được khoảng nhưng vượt giới hạn (cần hỏi lại, KHÔNG tự thu hẹp). */
+  tooWide?: ResolvedRange
+}
+
+export const MAX_RANGE_DAYS = 31
+
+const DAY_MS = 86_400_000
+
+/** `yyyy-MM-dd` từ một `Date` UTC (đã chuẩn hoá về 00:00 UTC của ngày nghiệp vụ). */
+const iso = (date: Date): string => date.toISOString().slice(0, 10)
+
+/** Ngày hôm nay theo múi giờ nghiệp vụ, dạng `yyyy-MM-dd`. */
+export function todayIn(timeZone: string, now: Date = new Date()): string {
+  // `en-CA` cho đúng thứ tự yyyy-MM-dd. Dùng Intl để không phụ thuộc TZ của tiến trình.
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+}
+
+const toUtc = (day: string): Date => new Date(`${day}T00:00:00Z`)
+
+const addDays = (day: string, amount: number): string => iso(new Date(toUtc(day).getTime() + amount * DAY_MS))
+
+const spanDays = (from: string, to: string): number =>
+  Math.round((toUtc(to).getTime() - toUtc(from).getTime()) / DAY_MS) + 1
+
+const build = (from: string, to: string, label: string, source: ResolvedRange['source']): RangeResolution => {
+  const range: ResolvedRange = {
+    fromDate: from,
+    toDate: to,
+    label,
+    tooWide: spanDays(from, to) > MAX_RANGE_DAYS,
+    source,
+  }
+  return range.tooWide ? { tooWide: range } : { range }
+}
+
+/** Thứ Hai = đầu tuần, giống `date-presets.ts` của FE và thói quen làm việc ở VN. */
+const startOfWeek = (day: string): string => {
+  const weekday = (toUtc(day).getUTCDay() + 6) % 7 // 0 = Thứ Hai
+  return addDays(day, -weekday)
+}
+
+const pad = (value: number): string => String(value).padStart(2, '0')
+
+/** Nhận `dd/mm/yyyy`, `dd-mm-yyyy`, `yyyy-mm-dd`. Trả `yyyy-MM-dd` hoặc `null` nếu không hợp lệ. */
+function normalizeDay(input: string): string | null {
+  const match = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/.exec(input)
+  if (match) {
+    const day = `${match[3]}-${pad(Number(match[2]))}-${pad(Number(match[1]))}`
+    return isValidDay(day) ? day : null
+  }
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(input)
+  if (isoMatch) {
+    const day = `${isoMatch[1]}-${pad(Number(isoMatch[2]))}-${pad(Number(isoMatch[3]))}`
+    return isValidDay(day) ? day : null
+  }
+  return null
+}
+
+function isValidDay(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false
+  const parsed = toUtc(day)
+  return Number.isFinite(parsed.getTime()) && iso(parsed) === day
+}
+
+/**
+ * Khoảng ngày viết tay: "từ 30/11 đến 04/12", "30/11/2026 - 4/12/2026", "ngày 2/12".
+ * Thiếu năm thì lấy năm của `today` (và lùi một năm nếu ngày đó còn ở tương lai, để "từ 30/12"
+ * vào đầu tháng 1 vẫn hiểu là năm trước).
+ */
+function explicitRange(message: string, today: string): RangeResolution | null {
+  const body = message.replace(/\s+/g, ' ')
+  const pair =
+    /(\d{1,2}[/\-.]\d{1,2}(?:[/\-.]\d{4})?)\s*(?:đến|tới|-|–|—|->)\s*(\d{1,2}[/\-.]\d{1,2}(?:[/\-.]\d{4})?)/i.exec(body)
+  const withYear = (raw: string): string | null => {
+    const day = normalizeDay(raw)
+    if (day) return day
+    if (/^\d{1,2}[/\-.]\d{1,2}$/.test(raw)) return normalizeDay(`${raw}/${today.slice(0, 4)}`)
+    return null
+  }
+  if (pair) {
+    let from = withYear(pair[1])
+    let to = withYear(pair[2])
+    if (!from || !to) return null
+    if (from > to) {
+      // Cùng thiếu năm mà from > to nghĩa là vắt qua năm mới: lùi `from` một năm.
+      if (!/\d{4}/.test(pair[1])) from = addDays(from, -365)
+      else [from, to] = [to, from]
+    }
+    if ((from ?? '') > (to ?? '')) return null
+    return build(from, to, `${from} đến ${to}`, 'explicit')
+  }
+  // Một ngày cụ thể: "ngày 2/12", "hôm 30/11".
+  const single = /(?:ngày|hôm)\s+(\d{1,2}[/\-.]\d{1,2}(?:[/\-.]\d{4})?)/i.exec(body)
+  if (single) {
+    const day = withYear(single[1])
+    if (day) return build(day, day, day, 'explicit')
+  }
+  return null
+}
+
+/** "7 tuần vừa qua", "3 tháng gần đây", "10 ngày trước"… Số viết bằng chữ cũng nhận. */
+const WORD_NUMBERS: Record<string, number> = {
+  một: 1,
+  hai: 2,
+  ba: 3,
+  bốn: 4,
+  bon: 4,
+  năm: 5,
+  nam: 5,
+  sáu: 6,
+  sau: 6,
+  bảy: 7,
+  bay: 7,
+  tám: 8,
+  tam: 8,
+  chín: 9,
+  chin: 9,
+  mười: 10,
+  muoi: 10,
+}
+
+function countBefore(unit: RegExp, text: string): number | null {
+  const match = new RegExp(`(\\d{1,3}|${Object.keys(WORD_NUMBERS).join('|')})\\s*(?:${unit.source})`, 'i').exec(text)
+  if (!match) return null
+  const raw = match[1].toLowerCase()
+  return /^\d+$/.test(raw) ? Number(raw) : (WORD_NUMBERS[raw] ?? null)
+}
+
+function relativeRange(message: string, today: string): RangeResolution | null {
+  const text = message.toLowerCase()
+  if (/\b(hôm nay|hôm ni|bữa nay|hom nay|today)\b/.test(text)) return build(today, today, 'hôm nay', 'relative')
+  if (/\b(hôm qua|hôm qa|hom qua|yesterday)\b/.test(text)) {
+    const day = addDays(today, -1)
+    return build(day, day, 'hôm qua', 'relative')
+  }
+  if (/\b(hôm kia|hôm trước)\b/.test(text)) {
+    const day = addDays(today, -2)
+    return build(day, day, 'hôm kia', 'relative')
+  }
+  if (/\b(tuần này|tuần nay|this week)\b/.test(text)) {
+    return build(startOfWeek(today), today, 'tuần này', 'relative')
+  }
+  if (/\b(tuần trước|tuần rồi|last week)\b/.test(text)) {
+    const start = addDays(startOfWeek(today), -7)
+    return build(start, addDays(start, 6), 'tuần trước', 'relative')
+  }
+  if (/\b(tháng này|tháng nay|this month)\b/.test(text)) {
+    return build(`${today.slice(0, 8)}01`, today, 'tháng này', 'relative')
+  }
+  if (/\b(tháng trước|tháng rồi|last month)\b/.test(text)) {
+    const year = Number(today.slice(0, 4))
+    const month = Number(today.slice(5, 7))
+    const prevYear = month === 1 ? year - 1 : year
+    const prevMonth = month === 1 ? 12 : month - 1
+    const first = `${prevYear}-${pad(prevMonth)}-01`
+    const last = iso(new Date(Date.UTC(prevYear, prevMonth, 0)))
+    return build(first, last, 'tháng trước', 'relative')
+  }
+  if (/\b(năm nay|this year)\b/.test(text)) return build(`${today.slice(0, 4)}-01-01`, today, 'năm nay', 'relative')
+
+  // "N ngày/tuần/tháng vừa qua" — vẫn hiểu, nhưng >31 ngày thì service hỏi lại thay vì tự cắt.
+  const weeks = countBefore(/tuần|week/, text)
+  if (weeks !== null && weeks > 0) {
+    const days = weeks * 7
+    const from = addDays(today, -(days - 1))
+    return build(from, today, `${weeks} tuần vừa qua`, 'relative')
+  }
+  const months = countBefore(/tháng|month/, text)
+  if (months !== null && months > 0) {
+    const from = addDays(today, -(months * 30 - 1))
+    return build(from, today, `${months} tháng vừa qua`, 'relative')
+  }
+  const days = countBefore(/ngày|day/, text)
+  if (days !== null && days > 0) {
+    return build(addDays(today, -(days - 1)), today, `${days} ngày vừa qua`, 'relative')
+  }
+  return null
+}
+
+/**
+ * Thử hiểu kỳ từ câu hỏi. Trả `null` khi không có mẫu nào khớp — người gọi phải hỏi lại.
+ * Khoảng viết tay được ưu tiên hơn mốc tương đối (câu thường nói rõ ngày khi có ngày).
+ */
+export function resolveRange(message: string, today: string): RangeResolution | null {
+  return explicitRange(message, today) ?? relativeRange(message, today)
+}
+
+/** Câu chào hỏi / xã giao — không phải yêu cầu tra số, không phải "unsupported". */
+export const GREETING_PATTERN =
+  /^(chào|chao|hello|hi|hey|alo|a lô|alô|xin chào|chào bạn|chào em|có ai( đó)? không|bot ơi|trợ lý ơi|xin chao)[\s!.,?]*$/i
+
+/** Câu hỏi về NĂNG LỰC của trợ lý: trả lời bằng hướng dẫn, không cần đoán ngày. */
+export const CAPABILITY_PATTERN =
+  /(làm được gì|lam duoc gi|giúp được gì|giup duoc gi|bạn là ai|ban la ai|hướng dẫn|huong dan|cách dùng|cach dung|sử dụng thế nào)/i
+
+/**
+ * Thao tác ghi (tạo/sửa/xoá/thanh toán) — luôn từ chối, không phụ thuộc ngày.
+ *
+ * Cố ý KHÔNG khớp các động từ trần như "đổi"/"chuyển": "chuyển bàn thế nào" là câu hỏi HƯỚNG DẪN
+ * và phải được trả lời, không phải lệnh ghi. Chỉ khớp khi động từ đi kèm ĐỐI TƯỢNG cụ thể
+ * ("chuyển bàn 3 sang 7", "huỷ đơn 5") hoặc là hành vi tiền/kho rõ ràng.
+ */
+export const WRITE_PATTERN =
+  /(tạo\s+(đơn|don|bàn|ban|khách|khach|món|mon)|thêm\s+(món|mon|bàn|ban)|sửa\s+(đơn|don|giá|gia|bàn|ban)|xo[áa]\s+(đơn|don|bàn|ban)|hu[ỷy]\s+(đơn|don|bàn|ban|hóa đơn|hoa don)|đặt\s*bàn|dat\s*ban|thu\s*tiền|thu\s*tien|hoàn\s*tiền|hoan\s*tien|thanh\s*toán\s+đơn|thanh\s*toan\s+don|gộp\s*đơn|gop\s*don|tách\s*(đơn|hóa đơn)|tach\s*(don|hoa don))/i
+
+/** Dấu hiệu người dùng đang hỏi về SỐ LIỆU (doanh thu / đơn / món). */
+export const METRIC_PATTERN =
+  /(doanh\s*thu|doanh\s*so|top\s*m[oó]n|b[aá]n\s*ch[aạ]y|đơn\s*h[aà]ng|don\s*hang|số\s*đơn|so\s*don|ho[áa]\s*đơn|hoa\s*don|ti[eề]n\s*kh[áa]ch|kh[áa]ch\s*thanh\s*to[áa]n)/i

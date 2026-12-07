@@ -179,9 +179,11 @@ describe('Assistant HTTP authorization integration (no external services)', () =
     expect(provider.plan.mock.calls[0][0].provider).toBe('mistral')
     expect(response.body.scope.branchId).toBe(1)
     expect(response.body).not.toHaveProperty('apiKey')
-    expect(reports.overview).toHaveBeenCalledWith(
-      { fromDate: '2026-12-06', toDate: '2026-12-06', branchId: 1 },
-      tokens.accountant,
-    )
+    // Ngày do service tính từ "hôm nay"; test chỉ khẳng định chi nhánh do server gán và
+    // kỳ là một ngày hợp lệ, không khoá vào ngày chạy test.
+    const calledWith = reports.overview.mock.calls[0][0] as { fromDate: string; toDate: string; branchId: number }
+    expect(calledWith.branchId).toBe(1)
+    expect(calledWith.fromDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(reports.overview).toHaveBeenCalledWith(calledWith, tokens.accountant)
   })
 })

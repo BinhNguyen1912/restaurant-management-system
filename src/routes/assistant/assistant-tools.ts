@@ -50,6 +50,8 @@ const definitions: Record<AssistantToolName, AssistantFunctionDeclaration> = {
             'missing_scope',
             'no_permission',
             'range_too_wide',
+            'greeting',
+            'off_topic',
           ],
         },
       },
@@ -97,4 +99,12 @@ export const CLARIFICATIONS = {
     'Tài khoản của bạn không có quyền xem báo cáo doanh thu, nên tôi không tra số này. Vui lòng liên hệ quản lý nếu cần quyền xem báo cáo.',
   range_too_wide:
     'Khoảng ngày vượt quá 31 ngày nên tôi chưa tra. Bạn chọn một khoảng tối đa 31 ngày (hoặc xem chi tiết ở màn hình Báo cáo doanh thu).',
+  /*
+   * Câu chào hỏi phải có câu trả lời riêng. Trước đây "alo" rơi vào `unsupported` và trả về câu
+   * "yêu cầu này chưa thuộc các công cụ được cấp" — đọc như máy từ chối, dù người dùng chỉ chào.
+   */
+  greeting:
+    'Chào bạn, tôi là trợ lý tra cứu của quán. Tôi trả lời được về doanh thu, món bán chạy và một số hướng dẫn thao tác. Bạn muốn xem gì?',
+  off_topic:
+    'Câu này nằm ngoài phần tôi tra được (doanh thu, món bán chạy, hướng dẫn thao tác trong hệ thống). Bạn hỏi lại trong các mục đó nhé.',
 }

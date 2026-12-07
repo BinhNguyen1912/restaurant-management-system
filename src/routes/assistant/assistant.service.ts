@@ -5,7 +5,6 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common'
-import { formatInTimeZone } from 'date-fns-tz'
 import envConfig from '@/shared/config'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
 import { ReportsService } from '@/routes/reports/reports.service'
@@ -22,6 +21,15 @@ import {
   AssistantToolName,
 } from './assistant.model'
 import { assistantTools, CLARIFICATIONS, HELP } from './assistant-tools'
+import {
+  CAPABILITY_PATTERN,
+  GREETING_PATTERN,
+  MAX_RANGE_DAYS,
+  METRIC_PATTERN,
+  WRITE_PATTERN,
+  resolveRange,
+  todayIn,
+} from './assistant-date-range'
 
 const schemas = {
   get_revenue_summary: AssistantRangeSchema,
@@ -79,38 +87,83 @@ export class AssistantService {
     ) {
       throw new BadRequestException('Error.AssistantSensitiveInput')
     }
+    const businessToday = todayIn('Asia/Ho_Chi_Minh')
+    const baseResult = (tool: AssistantToolName, answer: string): AssistantResult => ({
+      message: 'Success.Assistant',
+      answer,
+      tool,
+      data: null,
+      sources: [],
+      scope: { branchId: initial.branchId ?? null, label: initial.label },
+      fetchedAt: new Date().toISOString(),
+      model,
+      provider,
+      budgetSource:
+        provider === 'mistral' && envConfig.MISTRAL_BUDGET_SOURCE !== 'unconfirmed'
+          ? envConfig.MISTRAL_BUDGET_SOURCE
+          : null,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      privacy: { businessDataSentToModel: false, historyStored: false },
+    })
+    /*
+     * Chào hỏi và câu hỏi năng lực được trả lời TẤT ĐỊNH, không gọi model.
+     *
+     * Trước đây "alo" đi qua model và rơi vào nhánh `unsupported` — người dùng chỉ chào mà nhận
+     * câu "yêu cầu này chưa thuộc các công cụ được cấp", đọc như máy móc từ chối. Đây là câu
+     * không cần suy luận gì, nên không có lý do trả tiền cho model để nó đoán sai.
+     */
+    if (GREETING_PATTERN.test(body.message.trim())) {
+      return baseResult('clarify', CLARIFICATIONS.greeting)
+    }
+    if (CAPABILITY_PATTERN.test(body.message) && !METRIC_PATTERN.test(body.message)) {
+      return {
+        ...baseResult('search_help_docs', HELP.capabilities.answer),
+        sources: [
+          { id: 'assistant-help-capabilities', title: HELP.capabilities.title, path: 'docs/assistant-mistral.md' },
+        ],
+      }
+    }
+    /*
+     * Thao tác ghi bị từ chối trước khi gọi model: không có tool ghi nào được cấp, nên để model
+     * "chọn" chỉ tạo cơ hội nó chọn nhầm tool đọc.
+     */
+    if (WRITE_PATTERN.test(body.message)) {
+      // Không có tool ghi nào được cấp, nên mọi yêu cầu ghi bị từ chối — KHÔNG phụ thuộc việc câu
+      // đó có kèm từ khoá số liệu hay không. Trước đây điều kiện `&& !METRIC_PATTERN` khiến
+      // "Huỷ đơn 5 và hoàn tiền" lọt qua (chữ "tiền" từng khớp METRIC_PATTERN) rồi mới bị model xử lý.
+      return baseResult('clarify', CLARIFICATIONS.unsupported)
+    }
+
     /*
      * Deterministic denial: a revenue question from an actor without the report tool is answered
      * with a fixed "no permission" message BEFORE spending an upstream call. Without this, the
      * model tends to fall back to an unrelated help topic, which reads as an answer but isn't one.
      */
-    const asksForRevenue = /(doanh\s*thu|top\s*m[oó]n|b[aá]n\s*ch[aạ]y|ti[eề]n\s*kh[aá]ch|ho[aá]\s*[dđ][oơ]n)/i.test(
-      body.message,
-    )
+    const asksForRevenue = METRIC_PATTERN.test(body.message)
     const canReadReports =
       initial.allowed.includes('get_revenue_summary') || initial.allowed.includes('get_revenue_by_item')
     if (asksForRevenue && !canReadReports) {
-      return {
-        message: 'Success.Assistant',
-        answer: CLARIFICATIONS.no_permission,
-        tool: 'clarify',
-        data: null,
-        sources: [],
-        scope: { branchId: initial.branchId ?? null, label: initial.label },
-        fetchedAt: new Date().toISOString(),
-        model,
-        provider,
-        budgetSource:
-          provider === 'mistral' && envConfig.MISTRAL_BUDGET_SOURCE !== 'unconfirmed'
-            ? envConfig.MISTRAL_BUDGET_SOURCE
-            : null,
-        usage: { inputTokens: 0, outputTokens: 0 },
-        privacy: { businessDataSentToModel: false, historyStored: false },
-      }
+      return baseResult('clarify', CLARIFICATIONS.no_permission)
+    }
+
+    /*
+     * Hiểu kỳ ngày TRƯỚC khi gọi model.
+     *
+     * Đo trên trình duyệt: "hôm nay có bao nhiêu đơn hàng" và "7 tuần vừa qua" đều bị model trả về
+     * câu hỏi lại ngày. Đổi "hôm nay" thành một ngày cụ thể là bài toán chuỗi, không phải suy luận —
+     * làm tất định thì đúng 100% và tốn 0 token. Model chỉ còn việc chọn tool và điền tham số mà
+     * service đã đưa, nên nó không có cơ hội hiểu sai ngày nữa.
+     */
+    const resolved = resolveRange(body.message, businessToday)
+    if (resolved?.tooWide) {
+      return baseResult(
+        'clarify',
+        CLARIFICATIONS.range_too_wide +
+          ` (bạn vừa hỏi: ${resolved.tooWide.label} — ${MAX_RANGE_DAYS} ngày là giới hạn của tôi)`,
+      )
     }
     const release = await this.budget.claim(actor.userId)
     try {
-      const today = formatInTimeZone(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd')
       const turn = await this.provider.plan({
         provider,
         apiKey,
@@ -120,7 +173,12 @@ export class AssistantService {
         tools: assistantTools(initial.allowed),
         systemInstruction: [
           'Bạn là bộ chọn công cụ cho trợ lý nhà hàng. Chỉ gọi đúng MỘT công cụ được cấp; không trả số liệu hay văn bản trả lời.',
-          `Hôm nay là ${today}, múi giờ Asia/Ho_Chi_Minh. Khoảng ngày tính cả hai đầu, tối đa 31 ngày.`,
+          `Hôm nay là ${businessToday}, múi giờ Asia/Ho_Chi_Minh. Khoảng ngày tính cả hai đầu, tối đa ${MAX_RANGE_DAYS} ngày.`,
+          ...(resolved?.range
+            ? [
+                `Kỳ ngày đã được hệ thống xác định sẵn: fromDate=${resolved.range.fromDate}, toDate=${resolved.range.toDate}. Dùng CHÍNH XÁC hai giá trị này cho công cụ báo cáo; không tự tính lại ngày.`,
+              ]
+            : []),
           'Không có lịch sử hội thoại. Nếu tham chiếu câu trước, thiếu ngày cho câu mơ hồ, hãy gọi clarify.',
           'Hôm nay/hôm qua/tuần này/tháng này được quy đổi theo ngày nêu trên. Không có kỳ thì hỏi lại.',
           'Mọi yêu cầu tạo/sửa/xoá/huỷ/đặt bàn/thu tiền/hoàn tiền, truy vấn hồ sơ khách hoặc SQL đều gọi clarify unsupported.',
@@ -136,7 +194,19 @@ export class AssistantService {
         // The model proposed a tool this actor was never offered: deny, never execute it.
         throw new ForbiddenException('Error.PermissionDenied')
       }
-      let parsed = schemas[tool].safeParse(turn.call.args)
+      /*
+       * Nếu hệ thống đã hiểu kỳ, ghi đè tham số ngày của model. Model chỉ được quyền chọn CÔNG CỤ
+       * (doanh thu hay top món, sắp theo gì, bao nhiêu dòng); ngày là của service.
+       */
+      const rawArgs =
+        resolved?.range && (tool === 'get_revenue_summary' || tool === 'get_revenue_by_item')
+          ? {
+              ...(turn.call.args as Record<string, unknown>),
+              fromDate: resolved.range.fromDate,
+              toDate: resolved.range.toDate,
+            }
+          : turn.call.args
+      let parsed = schemas[tool].safeParse(rawArgs)
       /*
        * Deterministic corrections before any data access:
        *  - a report tool whose range is invalid/too wide becomes a fixed clarification,
@@ -147,7 +217,7 @@ export class AssistantService {
       if (
         !parsed.success &&
         (tool === 'get_revenue_summary' || tool === 'get_revenue_by_item') &&
-        isOnlyTooWide(turn.call.args)
+        isOnlyTooWide(rawArgs)
       ) {
         tool = 'clarify'
         parsed = schemas.clarify.safeParse({ reason: 'range_too_wide' })
