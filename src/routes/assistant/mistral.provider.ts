@@ -58,7 +58,7 @@ export class MistralProvider {
                 parallel_tool_calls: false,
               }),
           stream: false,
-          max_tokens: freeChat ? 700 : 1024,
+          max_tokens: freeChat ? 1200 : 1024,
         }),
       })
       if (!response.ok) {
@@ -77,11 +77,13 @@ export class MistralProvider {
       }
       if (freeChat) {
         const text = candidate?.message?.content
-        if (
-          candidate?.finish_reason !== 'stop' ||
-          candidate?.message?.role !== 'assistant' ||
-          typeof text !== 'string'
-        ) {
+        /*
+         * Chấp nhận CẢ `length`: câu trả lời dài (công thức nấu ăn) chạm trần token là bình thường và
+         * phần đã sinh vẫn dùng được. Bản trước chỉ nhận `stop`, nên "công thức nấu bún bò" trả về
+         * `Error.AssistantInvalidProviderResponse` — trông như hệ thống hỏng, thực chất chỉ là cắt.
+         */
+        const finishOk = candidate?.finish_reason === 'stop' || candidate?.finish_reason === 'length'
+        if (!finishOk || candidate?.message?.role !== 'assistant' || typeof text !== 'string' || !text.trim()) {
           throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
         }
         return { kind: 'text', text: text.trim(), usage }

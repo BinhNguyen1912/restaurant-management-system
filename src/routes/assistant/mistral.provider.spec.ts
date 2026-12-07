@@ -162,3 +162,49 @@ describe('MistralProvider (mocked HTTP; never loads a real key)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('Chế độ chat tự do: câu trả lời dài bị cắt vẫn phải trả về', () => {
+  const freeInput = { ...input, tools: [] as any[], message: 'công thức nấu bún bò' }
+
+  it('chấp nhận finish_reason=length (bị cắt vì dài) thay vì báo lỗi', async () => {
+    // Lỗi người dùng gặp: "công thức nấu bún bò" trả Error.AssistantInvalidProviderResponse.
+    const payload = {
+      choices: [
+        {
+          finish_reason: 'length',
+          message: { role: 'assistant', content: 'Dưới đây là công thức nấu bún bò Huế…' },
+        },
+      ],
+      usage: { prompt_tokens: 20, completion_tokens: 700 },
+    }
+    const fetchMock = jest.fn().mockResolvedValue(new Response(JSON.stringify(payload)))
+    const original = global.fetch
+    global.fetch = fetchMock as any
+    try {
+      const turn = await new MistralProvider().plan(freeInput as any)
+      expect(turn.kind).toBe('text')
+      expect((turn as any).text).toContain('bún bò')
+    } finally {
+      global.fetch = original
+    }
+    // Không gửi tools/tool_choice ở chế độ này.
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.tools).toBeUndefined()
+    expect(body.tool_choice).toBeUndefined()
+    expect(body.max_tokens).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('vẫn từ chối finish_reason lạ hoặc nội dung rỗng', async () => {
+    const original = global.fetch
+    for (const payload of [
+      { choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: 'x' } }] },
+      { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '   ' } }] },
+    ]) {
+      global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify(payload))) as any
+      await expect(new MistralProvider().plan(freeInput as any)).rejects.toThrow(
+        'Error.AssistantInvalidProviderResponse',
+      )
+    }
+    global.fetch = original
+  })
+})

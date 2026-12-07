@@ -45,11 +45,12 @@ export class GeminiProvider {
       }
       const payload = await this.readBoundedJson(response)
       const candidate = payload?.candidates?.[0]
-      if (
-        candidate?.finishReason !== 'STOP' ||
-        candidate?.content?.role !== 'model' ||
-        !Array.isArray(candidate?.content?.parts)
-      ) {
+      /*
+       * Chấp nhận cả `MAX_TOKENS` (= bị cắt vì dài), nhưng CHỈ ở chế độ chat tự do: câu trả lời dài
+       * bị cắt vẫn dùng được, còn ở chế độ tool thì phải là `STOP` mới chắc chắn lời gọi tool trọn vẹn.
+       */
+      const finishOk = candidate?.finishReason === 'STOP' || (freeChat && candidate?.finishReason === 'MAX_TOKENS')
+      if (!finishOk || candidate?.content?.role !== 'model' || !Array.isArray(candidate?.content?.parts)) {
         throw new BadGatewayException('Error.AssistantInvalidProviderResponse')
       }
       const count = (value: unknown) =>
