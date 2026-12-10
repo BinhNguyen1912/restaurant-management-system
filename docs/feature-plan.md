@@ -86,9 +86,10 @@ Bốn lát cắt, làm theo thứ tự, mỗi lát cắt một PR xanh:
 - **Đợt 3 — công nợ phải trả** (3–4 ngày). Hoá đơn mua, thanh toán nhiều lần, tài khoản sổ `AP` và
   bút toán `Nợ INVENTORY / Có AP`, trả tiền `Nợ AP / Có CASH`; báo cáo tuổi nợ 30/60/90.
   *Nghiệm thu*: tổng AP = Σ hoá đơn − Σ đã trả, khớp sổ; trả thừa bị chặn.
-- **Quyết định chặn trước đợt 3**: phương pháp giá vốn — bình quân gia quyền (đang dùng `unitCost`
-  trên phiếu nhập) hay FIFO. Đây là quyết định của kế toán, không phải của code; viết AP trước khi
-  chốt thì sẽ phải làm lại phần định giá.
+- **Quyết định chặn trước đợt 3 — CHỜ KẾ TOÁN XÁC NHẬN**: đề xuất bình quân gia quyền tại
+  [`docs/adr/0003-phuong-phap-gia-von.md`](./adr/0003-phuong-phap-gia-von.md) (vé #09), phù hợp
+  với phép tính `unitCost` hiện có. Đây chưa phải phê duyệt phương pháp kế toán; công nợ phải trả
+  vẫn bị chặn cho tới khi quyết định được xác nhận.
 
 ### F3 — Kiểm kê & hao hụt (3–4 ngày)
 
@@ -134,7 +135,9 @@ Bốn lát cắt, làm theo thứ tự, mỗi lát cắt một PR xanh:
 
 - `OrderType` thêm `TAKEAWAY`, `DELIVERY`; phí giao; SĐT/địa chỉ người nhận; trạng thái giao.
 - *Nghiệm thu*: báo cáo tách doanh thu theo kênh; phí phục vụ chỉ áp cho tại quán; VAT của phí giao
-  do kế toán xác nhận trước khi code.
+  **chờ kế toán xác nhận trước khi code**. Các phương án đang đề xuất nằm tại
+  [`docs/adr/0004-thue-phi-theo-kenh.md`](./adr/0004-thue-phi-theo-kenh.md) (vé #12); chưa chốt
+  mức VAT, tài khoản doanh thu hay cách làm tròn cho phí giao.
 - *Bẫy*: `computeOrderMoney` đang cộng phí phục vụ theo mức thuế của đơn — thêm kênh mới phải kiểm
   lại đúng chỗ đó, và đơn chỉ còn một mức thuế thì công thức làm tròn một lần (đừng đổi).
 
