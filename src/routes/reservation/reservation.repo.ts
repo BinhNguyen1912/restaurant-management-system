@@ -2,8 +2,9 @@ import { toMoneyNumbers } from '@/shared/service/money-serializer'
 import { computeDepositAmount, isAllowedDepositPercent } from '@/shared/service/deposit-policy'
 import { resolveBranchIdByTableNode } from '@/shared/service/branch.resolver'
 import { PrismaService } from '@/shared/service/prisma.service'
-import { BadRequestException, Injectable } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
 import {
+  PublicReservationBodyType,
   ReservationBaseQueryType,
   ReservationBodyType,
   ReservationIncludeUrlVnpayType,
@@ -26,7 +27,7 @@ import {
   reservationAction,
   reservationActionType,
 } from './reservation-state'
-import { reservationOverlapRange, reservationSlotHoldingStatuses, reservationSlotWindow } from './reservation-slot'
+import { reservationOverlapRange, reservationSlotHoldingStatuses, reservationSlotMinutes, reservationSlotWindow } from './reservation-slot'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException, reservationSlotTakenException } from './reservation.error'
 import { depositExitTreatment } from './reservation-deposit'
@@ -55,7 +56,7 @@ export class ReservationRepo {
    */
   private async resolveCustomerId(
     tx: Prisma.TransactionClient | PrismaService,
-    input: { phone: string; name: string; userId: number; marketingConsent?: boolean },
+    input: { phone: string; name: string; userId: number | null; marketingConsent?: boolean },
   ): Promise<number | null> {
     const phone = normalizeCustomerPhone(input.phone)
     if (!phone) return null
@@ -74,7 +75,7 @@ export class ReservationRepo {
     tx: Prisma.TransactionClient | PrismaService,
     customerId: number,
     marketingConsent: boolean | undefined,
-    actorId: number,
+    actorId: number | null,
   ): Promise<void> {
     if (marketingConsent === undefined) return
     const current = currentConsents(await this.customerRepo.consents(customerId, tx)).find(
@@ -417,6 +418,162 @@ export class ReservationRepo {
 
       throw error
     }
+  }
+
+  /**
+   * Khách vãng lai tự đặt bàn từ website công khai (POST /public/reservation).
+   *
+   * Khác `createNewReservation` ở đúng một điểm: khách **không** chọn bàn, vì họ không biết sơ đồ
+   * bàn và cũng không được thấy sơ đồ đó (api công khai không trả vị trí/token bàn). Server tự xếp
+   * bàn: đủ chỗ cho số khách, chưa bị ẩn/hỏng, và khung giờ còn trống.
+   *
+   * Dùng lại nguyên `lockTableNode` + `assertReservationSlotFree` của luồng nhân viên thay vì viết
+   * lại: đó là chỗ duy nhất thật sự chặn đua (khoá dòng bàn + READ COMMITTED). Viết bản thứ hai là
+   * tạo ra đường thứ hai có thể quên khoá.
+   *
+   * Trả `null` khi không còn bàn nào phù hợp — người gọi đổi thành 409 kèm danh sách khung giờ còn
+   * trống, để khách chọn giờ khác thay vì đọc "lỗi hệ thống".
+   */
+  async createPublicReservation({
+    body,
+    req,
+  }: {
+    body: PublicReservationBodyType
+    req: Request
+  }): Promise<Reservation | null> {
+    const { branchId, guestCount, customerName, customerPhone, reservationTime, note, marketingConsent } = body
+    const start = new Date(reservationTime)
+
+    return await this.prismaService.$transaction(
+      async (tx) => {
+        // Ứng viên: bàn của chi nhánh, đủ chỗ, không ẩn/hỏng. Sắp theo số ghế TĂNG dần để giữ bàn
+        // lớn cho đoàn đông — khách 2 người không nên chiếm bàn 12 chỗ còn trống cho đoàn 10.
+        const candidates = await tx.tableNode.findMany({
+          where: {
+            branchId,
+            deletedAt: null,
+            seats: { gte: guestCount },
+            status: { notIn: [TableStatus.HIDE, TableStatus.OUT_OF_SERVICE] },
+          },
+          select: { id: true },
+          orderBy: [{ seats: 'asc' }, { id: 'asc' }],
+        })
+        if (candidates.length === 0) return null
+
+        let tableNodeId: number | null = null
+        for (const candidate of candidates) {
+          // `lockTableNode` ném lỗi khi bàn không dùng được; ở đây đã lọc trước nên chỉ cần bắt
+          // trường hợp bị ẩn giữa hai bước, còn bàn đang kín giờ là chuyện bình thường — thử bàn kế.
+          try {
+            const locked = await this.lockTableNode(tx, candidate.id)
+            await this.assertReservationSlotFree(tx, { table: locked, reservationTime: start })
+            tableNodeId = candidate.id
+            break
+          } catch (error) {
+            if (error instanceof ConflictException) continue
+            throw error
+          }
+        }
+        if (tableNodeId === null) return null
+
+        // `userId` rỗng: khách chưa có tài khoản. Hồ sơ CRM vẫn được tạo/gộp theo SĐT (resolveCustomerId
+        // nhận userId null) nên khách quay lại vẫn được nhận ra.
+        const customerId = await this.resolveCustomerId(tx, {
+          phone: customerPhone,
+          name: customerName,
+          userId: null,
+          marketingConsent,
+        })
+
+        const created = await tx.reservation.create({
+          data: {
+            branchId,
+            customerPhone,
+            customerName,
+            customerId,
+            guestCount,
+            depositAmount: null,
+            depositPercent: null,
+            depositKind: depositKindConstant.SECURITY,
+            userId: null,
+            createdById: undefined,
+            tableNodeId,
+            note,
+            // Khách công khai không đặt trước món: không có bước thanh toán cọc, và đơn đặt trước
+            // cần chọn món + tính tiền — nằm ngoài phạm vi form công khai.
+            hasPreOrder: false,
+            status: reservationStatus.PENDING,
+            reservationTime: start,
+          },
+        })
+        await tx.tableNode.updateMany({
+          where: { id: tableNodeId, deletedAt: null, status: TableStatus.AVAILABLE },
+          data: { status: TableStatus.RESERVED },
+        })
+        return created
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    )
+  }
+
+  /**
+   * Các khung giờ còn bàn cho một chi nhánh trong một ngày (GET /public/reservation/availability).
+   *
+   * Trả theo khung `reservationSlotMinutes` của quán để FE không tự bịa bước nhảy 30/60 phút: khách
+   * chọn 19:15 trong khi bếp xếp lượt theo 2 giờ là chuyện phải chặn ở đây, không phải ở lễ tân.
+   *
+   * `remaining` = số bàn còn trống ở khung đó. Không trả id bàn: khách không chọn bàn.
+   */
+  async listPublicAvailability({
+    branchId,
+    date,
+    guestCount,
+  }: {
+    branchId: number
+    date: string
+    guestCount: number
+  }): Promise<{ start: string; remaining: number }[]> {
+    const dayStart = new Date(`${date}T00:00:00.000Z`)
+    if (Number.isNaN(dayStart.getTime())) throw new BadRequestException(`Ngày không hợp lệ: ${date}`)
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000)
+
+    const tables = await this.prismaService.tableNode.findMany({
+      where: {
+        branchId,
+        deletedAt: null,
+        seats: { gte: guestCount },
+        status: { notIn: [TableStatus.HIDE, TableStatus.OUT_OF_SERVICE] },
+      },
+      select: { id: true },
+    })
+    if (tables.length === 0) return []
+    const tableIds = tables.map((table) => table.id)
+
+    const held = await this.prismaService.reservation.findMany({
+      where: {
+        tableNodeId: { in: tableIds },
+        deletedAt: null,
+        status: { in: reservationSlotHoldingStatuses as ReservationStatus[] },
+        reservationTime: { gte: new Date(dayStart.getTime() - reservationSlotMinutes * 60_000), lt: dayEnd },
+      },
+      select: { tableNodeId: true, reservationTime: true },
+    })
+
+    const now = new Date()
+    const slots: { start: string; remaining: number }[] = []
+    for (let at = dayStart.getTime(); at < dayEnd.getTime(); at += reservationSlotMinutes * 60_000) {
+      const slotStart = new Date(at)
+      if (slotStart <= now) continue
+      const { gt, lt } = reservationOverlapRange(slotStart)
+      const busy = new Set(
+        held
+          .filter((row) => row.reservationTime > gt && row.reservationTime < lt)
+          .map((row) => row.tableNodeId),
+      )
+      const remaining = tableIds.length - busy.size
+      if (remaining > 0) slots.push({ start: slotStart.toISOString(), remaining })
+    }
+    return slots
   }
 
   /**

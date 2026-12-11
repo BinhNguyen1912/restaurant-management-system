@@ -718,7 +718,10 @@ model Table {
 
 model Reservation {
   id              Int               @id @default(autoincrement())
-  userId          Int
+  /// Tài khoản đã tạo lượt. Rỗng = khách vãng lai tự đặt từ website công khai
+  /// (POST /public/reservation), chưa có tài khoản nào để gắn vào. Nhân viên và khách
+  /// đã đăng nhập vẫn luôn có giá trị. Xem `createdById` cho người thao tác.
+  userId          Int?
   customerName    String
   customerPhone   String
   guestCount      Int
@@ -748,12 +751,14 @@ model Reservation {
   deletedBy       User?             @relation("ReservationDeleteBy", fields: [deletedById], references: [id])
   tableNode       TableNode?        @relation(fields: [tableNodeId], references: [id])
   updatedBy       User?             @relation("ReservationUpdateBy", fields: [updatedById], references: [id])
-  user            User              @relation("ReservationUser", fields: [userId], references: [id])
+  user            User?             @relation("ReservationUser", fields: [userId], references: [id])
   customer        Customer?         @relation(fields: [customerId], references: [id])
   branchId        Int
   branch          Branch            @relation(fields: [branchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([userId])
+  /// danh sách lượt khách tự đặt trên web (không có userId) theo chi nhánh + giờ
+  @@index([branchId, createdAt])
   /// danh sách đặt bàn theo thời gian (lọc deletedAt + sắp theo reservationTime)
   @@index([deletedAt, reservationTime])
   /// hồ sơ khách: lịch sử đặt bàn của một người

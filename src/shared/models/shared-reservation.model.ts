@@ -8,7 +8,12 @@ import { AreaSchema } from './shared-area.model'
 
 export const ReservationSchema = z.object({
   id: z.number(),
-  userId: z.number(),
+  /**
+   * Tài khoản đã tạo lượt — `null` khi khách vãng lai tự đặt từ website công khai
+   * (POST /public/reservation). Mọi lượt do nhân viên hoặc khách đã đăng nhập tạo vẫn có giá trị.
+   * Đọc `createdById` nếu cần biết ai đã thao tác.
+   */
+  userId: z.number().nullable(),
   customerName: z.string(),
   customerPhone: z.string(),
   guestCount: z.number(),

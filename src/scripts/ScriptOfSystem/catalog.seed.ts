@@ -101,7 +101,14 @@ const PRODUCTS: SeedProduct[] = [
     description: 'Chè ba màu đậu xanh, đậu đỏ, thạch và nước cốt dừa',
     category: 'Tráng miệng',
     basePrice: 25000,
-    virtualPrice: 30000,
+    /*
+     * Không có SKU nào giá 30.000 (xem `variants` bên dưới, chỉ có 25.000).
+     *
+     * `virtualPrice` > `basePrice` được màn khách đọc thành "giá gốc gạch ngang + đang giảm giá"
+     * (`menu-order.tsx` → `getDisplayPrice`), nên 30.000 ở đây từng hiện "giảm 5.000đ" cho một mức
+     * giá quán chưa bao giờ bán. Để bằng `basePrice` khi không có giá gạch thật.
+     */
+    virtualPrice: 25000,
     images: [img('che-ba-mau')],
   },
   {
@@ -109,7 +116,8 @@ const PRODUCTS: SeedProduct[] = [
     description: 'Cà phê phin truyền thống với sữa đặc',
     category: 'Đồ uống',
     basePrice: 25000,
-    virtualPrice: 30000,
+    /* Giá thấp nhất của chính các SKU bên dưới (S 25.000 / M 32.000); 30.000 không tồn tại. */
+    virtualPrice: 25000,
     images: [img('ca-phe-sua-da')],
     variants: [
       {

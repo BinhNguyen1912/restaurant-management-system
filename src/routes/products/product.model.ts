@@ -60,6 +60,63 @@ import z from 'zod'
 
 //MỚI THAY
 /**
+ * `virtualPrice` ("giá ảo") là giá GẠCH NGANG hiển thị cạnh giá bán thật.
+ *
+ * Quy tắc dưới đây không phải sở thích: màn khách (`app/guest/menu/menu-order.tsx`) so
+ * `virtualPrice > basePrice` để quyết định có vẽ nhãn "đang giảm giá" hay không. Sai một chiều là
+ * hiện cho khách một mức giảm giá quán chưa bao giờ chào — đã xảy ra thật: seed ghi 30.000 trong
+ * khi mọi SKU của món chỉ có 25.000, và trang món quảng cáo "giảm 5.000đ".
+ *
+ * Ba điều kiện, theo thứ tự:
+ * 1. nếu lớn hơn 0 thì phải **≥** `basePrice` — nhỏ hơn thì FE không vẽ nhãn giảm giá, và ô
+ *    "giá hiển thị" thành một con số vô nghĩa nằm đó;
+ *  2. phải không thấp hơn SKU rẻ nhất — giá gạch ngang thấp hơn giá đang bán là vô lý.
+ *
+ * Không có nhánh cho `virtualPrice == 0`: `ProductSchema` gốc đã bắt `positive()`
+ * (`shared-product.model.ts`), nên "không có giá gạch ngang" được biểu diễn bằng
+ * `virtualPrice === basePrice` — đúng cách FE đọc (`virtualPrice > basePrice` mới có nhãn giảm giá).
+ */
+function assertVirtualPrice({
+  basePrice,
+  virtualPrice,
+  skus,
+  variants,
+  ctx,
+}: {
+  basePrice: number
+  virtualPrice: number
+  skus: { price: number }[]
+  variants: VariantType[]
+  ctx: z.RefinementCtx
+}) {
+  if (virtualPrice < 0) {
+    ctx.addIssue({ code: 'custom', path: ['virtualPrice'], message: 'Giá hiển thị không được âm' })
+    return
+  }
+  if (virtualPrice < basePrice) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['virtualPrice'],
+      message: `Giá hiển thị (${virtualPrice}) phải lớn hơn hoặc bằng giá cơ bản (${basePrice}), hoặc bằng 0 nếu không muốn hiện giá gạch ngang`,
+    })
+    return
+  }
+  // Không có biến thể: giá bán thật là basePrice, không cần so thêm.
+  if (variants.length === 0) return
+  const cheapestSku = skus.reduce<number | null>(
+    (min, sku) => (min === null || sku.price < min ? sku.price : min),
+    null,
+  )
+  if (cheapestSku !== null && virtualPrice < cheapestSku) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['virtualPrice'],
+      message: `Giá hiển thị (${virtualPrice}) thấp hơn giá SKU rẻ nhất (${cheapestSku}); giá gạch ngang không thể thấp hơn giá đang bán`,
+    })
+  }
+}
+
+/**
  * Sinh danh sách SKU từ biến thể.
  * Không có biến thể => KHÔNG sinh SKU nào (SKU mặc định do service tạo từ name + basePrice).
  * Trước đây hàm này trả về 1 phần tử rỗng { value: '' } khi variants = [] khiến schema
@@ -285,7 +342,8 @@ export const UpdateProductBodySchema = ProductSchema.pick({
     skus: z.array(UpsertSKUBodySchema),
   })
   .strict()
-  .superRefine(({ variants, skus, basePrice, images, name }, ctx) => {
+  .superRefine(({ variants, skus, basePrice, virtualPrice, images, name }, ctx) => {
+    assertVirtualPrice({ basePrice, virtualPrice, skus, variants, ctx })
     if (variants.length === 0) {
       if (skus.length !== 1) {
         ctx.addIssue({
@@ -358,7 +416,8 @@ export const CreateProductBodySchema = ProductSchema.pick({
     skus: z.array(UpsertSKUBodySchema),
   })
   .strict()
-  .superRefine(({ variants, skus, basePrice, images, name }, ctx) => {
+  .superRefine(({ variants, skus, basePrice, virtualPrice, images, name }, ctx) => {
+    assertVirtualPrice({ basePrice, virtualPrice, skus, variants, ctx })
     // Không có biến thể: service tự tạo 1 SKU mặc định từ name + basePrice.
     // Client có thể gửi 0 hoặc 1 SKU; nếu gửi 1 SKU thì value phải = tên món.
     if (variants.length === 0) {

@@ -3,6 +3,7 @@ import { PaginationQuerySchema } from '@/shared/models/request.model'
 import { OrderItemSchema } from '@/shared/models/shared-order.model'
 import { ReservationSchema } from '@/shared/models/shared-reservation.model'
 import { isAllowedDepositPercent } from '@/shared/service/deposit-policy'
+import { normalizeCustomerPhone } from '@/routes/customer/customer.identity'
 import z from 'zod'
 
 export const reservationBodySchema = ReservationSchema.pick({
@@ -102,6 +103,71 @@ export const ReservationParamsSchema = z.object({
 })
 export type ReservationParamsType = z.infer<typeof ReservationParamsSchema>
 export type ReservationBodyType = z.infer<typeof reservationBodySchema>
+
+/**
+ * Đặt bàn từ website công khai — khách vãng lai, không có tài khoản.
+ *
+ * Khác `reservationBodySchema` ở ba điểm, đều có lý do:
+ *  - **không** có `tableNodeId`: khách không biết sơ đồ bàn và API công khai không được để họ thấy
+ *    (kèm toạ độ/token bàn). Server tự xếp bàn ở `createPublicReservation`.
+ *  - **không** có `hasPreOrder`/`preOrderItems`/`depositPercent`: đặt trước món cần chọn SKU + bước
+ *    thanh toán cọc, tức phải có phiên đăng nhập và luồng VNPay — nằm ngoài phạm vi form công khai.
+ *    Lượt công khai vì thế luôn `hasPreOrder: false`, tiến thẳng vào trạng thái PENDING.
+ *  - có `branchId`: chi nhánh suy từ bàn ở luồng nhân viên, còn ở đây khách chọn chi nhánh trước khi
+ *    hệ thống chọn bàn.
+ */
+export const publicReservationBodySchema = z.object({
+  branchId: z.coerce.number().int().positive(),
+  customerName: z.string().trim().min(1).max(100),
+  /**
+   * SĐT bắt buộc và phải chuẩn hoá được: đây là kênh liên hệ duy nhất khi khách không có tài khoản,
+   * và nó cũng là khoá gộp hồ sơ CRM. Luồng nhân viên cho phép SĐT xấu (lễ tân gõ nhanh vẫn phải
+   * nhận khách); ở đây thì chặn sớm để khách sửa, thay vì nhận một lượt không liên lạc được.
+   */
+  customerPhone: z
+    .string()
+    .trim()
+    .min(1)
+    .max(20)
+    .refine((value) => normalizeCustomerPhone(value) !== null, {
+      message: 'Số điện thoại không hợp lệ',
+    }),
+  guestCount: z.coerce.number().int().min(1).max(50),
+  reservationTime: z.coerce.date().superRefine((data, ctx) => {
+    if (new Date(data) < new Date()) {
+      ctx.addIssue({ code: 'custom', message: 'Thời gian đặt bàn phải lớn hơn thời điểm hiện tại' })
+    }
+  }),
+  note: z.string().trim().max(500).optional(),
+  /** Khách có đồng ý nhận ưu đãi không — không gửi = chưa hỏi, không ghi gì (NĐ 13/2023). */
+  marketingConsent: z.boolean().optional(),
+})
+export type PublicReservationBodyType = z.infer<typeof publicReservationBodySchema>
+
+/**
+ * Kết quả tra khung giờ còn bàn. Chỉ trả giờ + số bàn còn trống: khách không chọn bàn nên không có
+ * id/toạ độ nào được lộ, tránh dò được sơ đồ và sức chứa của quán.
+ */
+export const publicAvailabilityQuerySchema = z.object({
+  branchId: z.coerce.number().int().positive(),
+  /** YYYY-MM-DD (ngày khách muốn tới) */
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày phải có dạng YYYY-MM-DD'),
+  guestCount: z.coerce.number().int().min(1).max(50),
+})
+export type PublicAvailabilityQueryType = z.infer<typeof publicAvailabilityQuerySchema>
+
+/** Một lượt đặt bàn công khai đã tạo — chỉ những gì khách cần đọc lại. */
+export const publicReservationResSchema = z.object({
+  id: z.number(),
+  customerName: z.string(),
+  customerPhone: z.string(),
+  guestCount: z.number(),
+  reservationTime: z.date(),
+  status: z.string(),
+  note: z.string().nullable(),
+  branchId: z.number(),
+})
+export type PublicReservationResType = z.infer<typeof publicReservationResSchema>
 export type ReservationIncludeUrlVnpayType = z.infer<typeof reservationIncludeUrlVnpaySchema>
 export type ReservationBaseQueryType = z.infer<typeof ReservationBaseQuerySchema>
 export type StaffReservationQueryType = z.infer<typeof StaffReservationQuerySchema>
