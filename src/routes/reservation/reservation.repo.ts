@@ -27,7 +27,13 @@ import {
   reservationAction,
   reservationActionType,
 } from './reservation-state'
-import { reservationOverlapRange, reservationSlotHoldingStatuses, reservationSlotMinutes, reservationSlotWindow } from './reservation-slot'
+import {
+  PUBLIC_SERVICE_WINDOW,
+  reservationOverlapRange,
+  reservationSlotHoldingStatuses,
+  reservationSlotMinutes,
+  reservationSlotWindow,
+} from './reservation-slot'
 import { SharedTableNodeRepo } from '@/shared/shared-repository/shared-tableNode.repo'
 import { TableNodeNotFoundException, reservationSlotTakenException } from './reservation.error'
 import { depositExitTreatment } from './reservation-deposit'
@@ -523,6 +529,17 @@ export class ReservationRepo {
    * chọn 19:15 trong khi bếp xếp lượt theo 2 giờ là chuyện phải chặn ở đây, không phải ở lễ tân.
    *
    * `remaining` = số bàn còn trống ở khung đó. Không trả id bàn: khách không chọn bàn.
+   *
+   * Hai lỗi đã sửa ở đây, cả hai đều nhìn thấy được trên trang đặt bàn thật:
+   *
+   *  1. **Giờ mở cửa.** Trước đây sinh khung suốt 24 giờ, nên khách được mời đặt 01:00, 03:00,
+   *     05:00 — những giờ quán không mở. Khung giờ phải nằm trong giờ phục vụ; `PUBLIC_SERVICE_WINDOW`
+   *     là hằng số của nghiệp vụ nhà hàng, không phải của từng chi nhánh (schema `Branch` không có
+   *     cột giờ mở/đóng). Khi nào có cột đó thì thay hằng số này bằng dữ liệu chi nhánh.
+   *  2. **Mốc ngày.** `new Date(`${date}T00:00:00.000Z`)` là nửa đêm **UTC**, không phải nửa đêm giờ
+   *     Việt Nam: ở GMT+7 nó ứng với 07:00 sáng, nên "ngày 12" thực chất là 07:00 ngày 12 →
+   *     07:00 ngày 13. Khách chọn thứ Bảy nhận được cả khung giờ rạng sáng Chủ nhật. Ở đây dựng
+   *     mốc theo giờ địa phương rồi mới cộng từng khung.
    */
   async listPublicAvailability({
     branchId,
@@ -533,7 +550,11 @@ export class ReservationRepo {
     date: string
     guestCount: number
   }): Promise<{ start: string; remaining: number }[]> {
-    const dayStart = new Date(`${date}T00:00:00.000Z`)
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+    if (!match) throw new BadRequestException(`Ngày không hợp lệ: ${date}`)
+    const [, year, month, day] = match.map(Number)
+    // Tháng trong JS bắt đầu từ 0. Giờ địa phương của server (VN) — đúng ngày khách chọn.
+    const dayStart = new Date(year, month - 1, day, 0, 0, 0, 0)
     if (Number.isNaN(dayStart.getTime())) throw new BadRequestException(`Ngày không hợp lệ: ${date}`)
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000)
 
@@ -564,6 +585,27 @@ export class ReservationRepo {
     for (let at = dayStart.getTime(); at < dayEnd.getTime(); at += reservationSlotMinutes * 60_000) {
       const slotStart = new Date(at)
       if (slotStart <= now) continue
+      // Chỉ những khung mà quán thực sự nhận khách (xem `PUBLIC_SERVICE_WINDOW`).
+      //
+      // So cả giờ KẾT THÚC bằng mốc tuyệt đối, không bằng `getHours()`: khung 22:00 + 2h = 00:00
+      // hôm sau, và `getHours()` trả 0 chứ không phải 24 —so sánh `> closeHour` sẽ cho lọt đúng
+      // khung vượt giờ đóng. Gặp 00:00 thì ngày của `slotEnd` đã sang ngày khác, nên chỉ cần so
+      // ngày là đủ phân biệt.
+      const slotEnd = new Date(slotStart.getTime() + reservationSlotMinutes * 60_000)
+      const closeAt = new Date(
+        slotStart.getFullYear(),
+        slotStart.getMonth(),
+        slotStart.getDate(),
+        PUBLIC_SERVICE_WINDOW.closeHour,
+        0,
+        0,
+        0,
+      )
+      if (
+        slotStart.getHours() < PUBLIC_SERVICE_WINDOW.openHour ||
+        slotEnd.getTime() > closeAt.getTime()
+      )
+        continue
       const { gt, lt } = reservationOverlapRange(slotStart)
       const busy = new Set(
         held

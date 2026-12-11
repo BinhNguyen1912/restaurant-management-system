@@ -233,4 +233,41 @@ describe('Đặt bàn công khai (e2e)', () => {
       expect(slot).not.toHaveProperty('tables')
     }
   })
+
+  it('chỉ mời khung giờ trong giờ mở cửa, và không vắt qua nửa đêm', async () => {
+    // Lỗi thật đã xảy ra: đường tra khung giờ sinh 24 giờ/ngày nên trang đặt bàn mời 01:00, 03:00,
+    // 05:00; sửa lần đầu vẫn để lọt khung 22:00–24:00 vì `getHours()` của 00:00 là 0 chứ không phải
+    // 24. Test khoá cả hai mặt: khung nằm trong giờ phục vụ, và khung cuối kết thúc trước giờ đóng.
+    const response = await api()
+      .get('/public/reservation/availability')
+      .query({ branchId, date: isoDate(), guestCount: 2 })
+
+    expect(response.status).toBe(200)
+    for (const slot of response.body.data as { start: string }[]) {
+      const start = new Date(slot.start)
+      const end = new Date(start.getTime() + 120 * 60_000)
+      expect(start.getHours()).toBeGreaterThanOrEqual(7)
+      // Kết thúc muộn nhất 23:00 cùng ngày — không có khung nào chạy sang hôm sau.
+      expect(end.getDate()).toBe(start.getDate())
+      expect(end.getTime()).toBeLessThanOrEqual(
+        new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 0, 0, 0).getTime(),
+      )
+    }
+  })
+
+  it('trả đúng ngày khách chọn, không lệch sang hôm sau', async () => {
+    // `new Date(`${date}T00:00:00.000Z`)` là nửa đêm UTC = 07:00 giờ VN, nên "ngày 12" từng trả cả
+    // khung rạng sáng ngày 13.
+    const response = await api()
+      .get('/public/reservation/availability')
+      .query({ branchId, date: isoDate(), guestCount: 2 })
+
+    expect(response.status).toBe(200)
+    for (const slot of response.body.data as { start: string }[]) {
+      const start = new Date(slot.start)
+      expect(start.getFullYear()).toBe(testDay.getFullYear())
+      expect(start.getMonth()).toBe(testDay.getMonth())
+      expect(start.getDate()).toBe(testDay.getDate())
+    }
+  })
 })

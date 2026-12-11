@@ -2,6 +2,7 @@ import { createZodDto } from 'nestjs-zod'
 import {
   BranchBodySchema,
   BranchListResSchema,
+  PublicBranchListResSchema,
   BranchParamSchema,
   UpdateBranchBodySchema,
   UpdateBranchSettingsSchema,
@@ -13,3 +14,5 @@ export class BranchListResDTO extends createZodDto(BranchListResSchema) {}
 
 export class BranchBodyDTO extends createZodDto(BranchBodySchema) {}
 export class UpdateBranchBodyDTO extends createZodDto(UpdateBranchBodySchema) {}
+
+export class PublicBranchListResDTO extends createZodDto(PublicBranchListResSchema) {}

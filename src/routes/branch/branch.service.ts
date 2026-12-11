@@ -21,6 +21,26 @@ export class BranchService {
     return toMoneyNumbers({ data: withUsage })
   }
 
+  /**
+   * Danh sách chi nhánh cho khách chọn khi đặt bàn công khai.
+   *
+   * Lọc `isActive` và chỉ trả tên/địa chỉ/điện thoại: chi nhánh đã đóng không được xuất hiện để
+   * khách chọn, và phần vận hành (thuế, phí, số nhân viên) không phải dữ liệu công khai.
+   */
+  async listPublic() {
+    const branches = await this.repo.list()
+    return {
+      data: branches
+        .filter((branch) => branch.isActive)
+        .map((branch) => ({
+          id: branch.id,
+          name: branch.name,
+          address: branch.address,
+          phone: branch.phone,
+        })),
+    }
+  }
+
   async create(body: BranchBodyType) {
     try {
       return toMoneyNumbers({ data: await this.repo.create(body) })

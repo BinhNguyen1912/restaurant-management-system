@@ -91,3 +91,25 @@ export function activeHoldWhere(tableNodeId: number, at: Date = new Date()): Pri
     reservationTime: { gt, lte },
   }
 }
+
+/**
+ * Giờ quán nhận khách đặt bàn trực tuyến, theo giờ địa phương của chi nhánh.
+ *
+ * Vì sao là hằng số chứ không phải cột trong `Branch`: schema chưa có giờ mở/đóng, và bịa ra một
+ * cột cho một giá trị mọi chi nhánh cùng dùng là thêm việc bảo trì mà không thêm thông tin. Con số
+ * này là nghiệp vụ của quán (mở 07:00, đóng 23:00, khung cuối là 21:00–23:00), không phải cấu hình
+ * kỹ thuật.
+ *
+ * Trước đây đường tra khung giờ sinh 24 giờ/ngày, nên trang đặt bàn mời khách chọn 01:00, 03:00,
+ * 05:00 — những giờ không ai phục vụ. Khi nào `Branch` có giờ mở/đóng riêng thì thay hằng số này
+ * bằng dữ liệu của chi nhánh, giữ nguyên chỗ gọi.
+ */
+export const PUBLIC_SERVICE_WINDOW = {
+  /** Khung sớm nhất có thể bắt đầu (07:00). */
+  openHour: 7,
+  /**
+   * Khung muộn nhất phải KẾT THÚC trước mốc này: khung `[start, start + 120ph)` nên với `closeHour`
+   * 23 thì khung cuối là 21:00–23:00. Đặt ở đây để đọc ra đúng ý "đóng cửa lúc 23:00".
+   */
+  closeHour: 23,
+} as const

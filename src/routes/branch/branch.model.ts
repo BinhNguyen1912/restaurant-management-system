@@ -89,6 +89,26 @@ export const BranchListResSchema = z.object({
   data: z.array(BranchSettingsSchema),
 })
 
+/**
+ * Chi nhánh hiển thị cho KHÁCH trên form đặt bàn công khai.
+ *
+ * Không dùng `BranchSettingsSchema`: nó mang `taxCode`, `logo`, `taxRate`, `serviceChargeRate`,
+ * `pricesIncludeTax` và khối `usage` (số nhân viên/bàn/đơn). Đó là dữ liệu vận hành nội bộ — trả ra
+ * một route `@IsPublic` là phát tán miễn phí. Ở đây chỉ những gì khách cần để chọn đúng quán:
+ * tên, địa chỉ, số điện thoại liên hệ.
+ */
+export const PublicBranchListResSchema = z.object({
+  data: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      address: z.string(),
+      phone: z.string().nullable(),
+    }),
+  ),
+})
+
+export type PublicBranchListResType = z.infer<typeof PublicBranchListResSchema>
 export type BranchSettingsType = z.infer<typeof BranchSettingsSchema>
 export type UpdateBranchSettingsType = z.infer<typeof UpdateBranchSettingsSchema>
 export type BranchListResType = z.infer<typeof BranchListResSchema>
