@@ -355,8 +355,8 @@ export class LedgerReconciliationRepo {
   }
 
   /** Số dư hiện tại của tiền chờ về VNPAY_CLEARING = Σ Nợ − Σ Có */
-  async clearingBalance(branchId?: number) {
-    const rows = await this.prismaService.ledgerLine.groupBy({
+  async clearingBalance(branchId?: number, client: PrismaService | Prisma.TransactionClient = this.prismaService) {
+    const rows = await client.ledgerLine.groupBy({
       by: ['direction'],
       where: {
         account: { code: 'VNPAY_CLEARING' },
@@ -367,6 +367,23 @@ export class LedgerReconciliationRepo {
     const debit = rows.find((row) => row.direction === 'DEBIT')?._sum.amount ?? new Prisma.Decimal(0)
     const credit = rows.find((row) => row.direction === 'CREDIT')?._sum.amount ?? new Prisma.Decimal(0)
     return debit.minus(credit)
+  }
+
+  /**
+   * Khoá dòng tài khoản để chuỗi "đọc số dư → ghi bút toán" không chạy chồng.
+   *
+   * Vì sao phải khoá ở đây: hai lệnh nộp tiền cùng lúc cho cùng một tài khoản (hai mã đối soát
+   * khác nhau nên idempotencyKey khác nhau, cả hai đều lọt) đều đọc số dư cũ, đều thấy "còn đủ",
+   * rồi cùng ghi. Kết quả: tài khoản phải thu âm và sổ quỹ khai đã nhận nhiều tiền hơn thực tế.
+   *
+   * Khoá dòng `LedgerAccount` là khoá đúng đối tượng mà bất biến nói về, và là thứ Postgres giữ
+   * được: khoá các dòng `LedgerLine` **không** chặn được bản ghi mới chen vào (phantom insert).
+   */
+  async lockAccount(code: string, client: Prisma.TransactionClient) {
+    // `$queryRaw` không nằm trên `Prisma.TransactionClient` của bản Prisma đang dùng ở vài chỗ;
+    // kiểu thực tế luôn có (client transaction), nên chỉ cần nới kiểu tại đây.
+    const raw = client as unknown as { $queryRaw: Prisma.TransactionClient['$queryRaw'] }
+    await raw.$queryRaw`SELECT id FROM "LedgerAccount" WHERE code = ${code} FOR UPDATE`
   }
 
   /** Payment SUCCESS chưa có bút toán POSTED — chính là phần gây lệch */
@@ -402,12 +419,12 @@ export class LedgerReconciliationRepo {
   /**
    * Số dư tiền nhân viên đang giữ = Σ Nợ − Σ Có trên STAFF_RECEIVABLE.
    *
-   * Dương là số dư của khoản phải thu: khách tr�ả qua tài khoản
+   * Dương là số dư của khoản phải thu: khách tr�ả qua tài khoản
    * nhân viên làm tăng, nhân viên nộp lại làm giảm. Đây là số dư
    * PHẢI THU, không phải tiền đang có trong quỹ.
    */
-  async staffReceivableBalance(branchId?: number) {
-    const rows = await this.prismaService.ledgerLine.groupBy({
+  async staffReceivableBalance(branchId?: number, client: PrismaService | Prisma.TransactionClient = this.prismaService) {
+    const rows = await client.ledgerLine.groupBy({
       by: ['direction'],
       where: {
         account: { code: 'STAFF_RECEIVABLE' },
