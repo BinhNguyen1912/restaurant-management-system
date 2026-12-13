@@ -399,6 +399,27 @@ export class LedgerReconciliationRepo {
       .map((payment) => ({ paymentId: payment.id, method: payment.method, amount: payment.amount }))
   }
 
+  /**
+   * Số dư tiền nhân viên đang giữ = Σ Nợ − Σ Có trên STAFF_RECEIVABLE.
+   *
+   * Dương là số dư của khoản phải thu: khách tr�ả qua tài khoản
+   * nhân viên làm tăng, nhân viên nộp lại làm giảm. Đây là số dư
+   * PHẢI THU, không phải tiền đang có trong quỹ.
+   */
+  async staffReceivableBalance(branchId?: number) {
+    const rows = await this.prismaService.ledgerLine.groupBy({
+      by: ['direction'],
+      where: {
+        account: { code: 'STAFF_RECEIVABLE' },
+        entry: { status: 'POSTED', ...(branchId ? { branchId } : {}) },
+      },
+      _sum: { amount: true },
+    })
+    const debit = rows.find((row) => row.direction === 'DEBIT')?._sum.amount ?? new Prisma.Decimal(0)
+    const credit = rows.find((row) => row.direction === 'CREDIT')?._sum.amount ?? new Prisma.Decimal(0)
+    return debit.minus(credit)
+  }
+
   async reconcile(input: ReconciliationInput) {
     const [payments, ledgerDebits, clearing, missing] = await Promise.all([
       this.paymentTotals(input),

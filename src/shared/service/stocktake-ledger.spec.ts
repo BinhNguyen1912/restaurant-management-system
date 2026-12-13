@@ -81,13 +81,52 @@ describe('stocktake-ledger', () => {
     expect(entry).toHaveLength(0)
   })
 
-  it('hao hụt ngoài phiên: giá trị = số lượng × giá vốn, một cặp dòng thiếu hàng', () => {
+  it('hao hụt ngoài phiên: giá trị tính toán giữ 2 chữ số, dòng bút toán về đồng nguyên', () => {
+    // Giá trị để báo cáo/lưu ở StockWaste: giữ đủ hào.
     expect(wasteValue(1.5, '12000.25').toFixed(2)).toBe('18000.38')
 
+    // Dòng bút toán: sổ cái chỉ nhận đồng nguyên, nên 18.000,38 -> 18.000.
     const entry = buildWasteLines(1.5, '12000.25')
     expect(entry).toHaveLength(2)
-    expect(sum(entry, 'DEBIT').toFixed(2)).toBe('18000.38')
-    expect(sum(entry, 'CREDIT').toFixed(2)).toBe('18000.38')
+    expect(sum(entry, 'DEBIT').toFixed(0)).toBe('18000')
+    expect(sum(entry, 'CREDIT').toFixed(0)).toBe('18000')
+  })
+
+  /*
+   * Sổ cái CHỈ nhận đồng nguyên: migration `ledger_two_phase` đặt
+   * `CHECK (amount > 0 AND amount = round(amount))`. Giá vốn nguyên liệu là `Decimal(14,2)` nên giá trị
+   * hao hụt gần như luôn có phần lẻ (1,5 × 12.000,25 = 18.000,38). Trước đây builder trả đúng số lẻ đó
+   * nên chốt kiểm kê / ghi hao hụt KHÔNG BAO GIỜ ghi được sổ — chết ở DB.
+   *
+   * Chốt: dòng bút toán phải là đồng nguyên, còn GIÁ TRỊ TÍNH TOÁN (lưu ở `StocktakeLine`,
+   * `StockWaste.value`) vẫn giữ 2 chữ số để báo cáo hao hụt không bị lệch số.
+   */
+  it('dòng bút toán hao hụt luôn là đồng nguyên dù giá vốn lẻ', () => {
+    const entry = buildWasteLines(1.5, '12000.25')
+    expect(entry).toHaveLength(2)
+    for (const line of entry) {
+      expect(line.amount.equals(line.amount.toDecimalPlaces(0))).toBe(true)
+    }
+    // 18.000,38 -> 18.000 đồng nguyên, hai bên vẫn cân
+    expect(sum(entry, 'DEBIT').toFixed(0)).toBe('18000')
+    expect(sum(entry, 'CREDIT').toFixed(0)).toBe('18000')
+  })
+
+  it('dòng bút toán kiểm kê luôn là đồng nguyên dù giá vốn lẻ', () => {
+    const entry = buildAdjustmentLines(
+      computeVarianceLines([{ ingredientId: 1, countedQty: 1, bookQtyAtClose: 0, unitCost: '12000.25' }]),
+    )
+    expect(entry).toHaveLength(2)
+    for (const line of entry) {
+      expect(line.amount.equals(line.amount.toDecimalPlaces(0))).toBe(true)
+    }
+    expect(sum(entry, 'DEBIT').equals(sum(entry, 'CREDIT'))).toBe(true)
+  })
+
+  it('giá trị tính toán vẫn giữ 2 chữ số (không mất tiền trong báo cáo)', () => {
+    expect(wasteValue(1.5, '12000.25').toFixed(2)).toBe('18000.38')
+    const [line] = computeVarianceLines([{ ingredientId: 1, countedQty: 1.5, bookQtyAtClose: 0, unitCost: '12000.25' }])
+    expect(line.value.toFixed(2)).toBe('18000.38')
   })
 
   it('nguyên liệu chưa khai giá vốn (0) thì không sinh bút toán 0 đồng', () => {

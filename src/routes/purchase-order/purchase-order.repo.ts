@@ -3,6 +3,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 
 import { PrismaService } from '@/shared/service/prisma.service'
 import { applyStockReceipt } from '@/shared/service/stock-receipt-posting'
+import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
+import { resolveBranchId } from '@/shared/service/branch.resolver'
 import {
   CreatePurchaseOrderType,
   QUANTITY_EPSILON,
@@ -54,7 +56,10 @@ type OrderRow = Prisma.PurchaseOrderGetPayload<{ include: typeof ORDER_INCLUDE }
  */
 @Injectable()
 export class PurchaseOrderRepo {
-  constructor(private readonly prismaService: PrismaService) {}
+  constructor(
+    private readonly prismaService: PrismaService,
+    private readonly ledgerPosting: LedgerPostingService,
+  ) {}
 
   // ---------------------------------------------------------------- tiện ích
 
@@ -394,7 +399,18 @@ export class PurchaseOrderRepo {
    * (hàm dùng chung với nhập lẻ) → cộng `receivedQty` → tính lại trạng thái. Mọi bước trong MỘT
    * transaction.
    */
-  async receive(id: number, body: ReceivePurchaseOrderType, createdById: number) {
+  async receive(
+    id: number,
+    body: ReceivePurchaseOrderType,
+    createdById: number,
+    actor?: { userId?: number | null; roleName?: string | null },
+  ) {
+    /*
+     * Kho dùng chung toàn hệ thống nên bút toán nhập kho phải chọn chi nhánh: theo người nhận hàng,
+     * cùng quy tắc với kiểm kê. Tính MỘT LẦN ở đây để mọi dòng của cùng phiếu nhận ghi về cùng
+     * chi nhánh, kể cả khi đơn có nhiều nguyên liệu.
+     */
+    const receiptBranchId = await resolveBranchId(this.prismaService, actor ?? { userId: createdById })
     return await this.prismaService.$transaction(async (tx) => {
       const locked = await this.lockOrder(tx, id)
       if (!RECEIVABLE_STATUSES.includes(locked.status)) {
@@ -448,8 +464,10 @@ export class PurchaseOrderRepo {
           )
         }
 
-        const applied = await applyStockReceipt(tx, {
-          ingredientId: orderLine.ingredientId,
+        const applied = await applyStockReceipt(
+          tx,
+          {
+            ingredientId: orderLine.ingredientId,
           quantity: input.quantity,
           unitCost: input.unitCost ?? Number(orderLine.unitCost),
           supplierId: order.supplierId,
@@ -457,8 +475,11 @@ export class PurchaseOrderRepo {
           note: body.note,
           images: body.images,
           createdById,
-          purchaseOrderLineId: orderLine.id,
-        })
+            purchaseOrderLineId: orderLine.id,
+          },
+          this.ledgerPosting,
+          receiptBranchId,
+        )
         if (!applied) {
           throw new BadRequestException(
             `Nguyên liệu "${orderLine.ingredient.name}" không còn trong danh mục: không nhận được.`,

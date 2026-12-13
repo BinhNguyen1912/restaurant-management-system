@@ -90,6 +90,18 @@ export class IngredientService {
       supplierName = supplier.name
     }
 
+    /**
+     * Chi nh�nh để ghi bút toán nhập kho: lấy từ nguyên liệu, không từ client —
+     * công nợ phải tr� thuộc về đúg chi nhánh thật sở hữu kho.
+     */
+    /*
+     * Kho dùng chung toàn hệ thống nên bút toán nhập kho phải chọn chi nhánh: theo người thao tác,
+     * đúng quy tắc của kiểm kê và các báo cáo khác.
+     */
+    const ingredientBranch = await this.ingredientRepo.resolveReceiptBranch(
+      actor ? { userId: createdById, roleName: actor.roleName ?? null } : { userId: createdById },
+    )
+
     const result = await this.ingredientRepo.createStockReceipt({
       ingredientId,
       quantity: data.quantity,
@@ -100,7 +112,7 @@ export class IngredientService {
       note: data.note,
       images: data.images,
       createdById,
-    })
+    }, ingredientBranch)
     if (!result) throw IngredientNotFoundException
 
     const { receipt, ingredient } = result

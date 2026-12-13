@@ -207,7 +207,12 @@ describe('Kiểm kê & hao hụt (e2e)', () => {
 
   it('hao hụt ngoài phiên: trừ kho ngay, có bút toán, lên báo cáo với tỉ lệ đúng', async () => {
     const fish = await makeIngredient(`Cá e2e ${Date.now()}`, 20, '50000')
-    const today = new Date().toISOString().slice(0, 10)
+    /*
+     * Ngày theo GIỜ VIỆT NAM, không phải UTC: máy chủ cắt kỳ báo cáo theo ngày địa phương, nên
+     * từ 00:00 đến 07:00 giờ VN thì `toISOString()` vẫn trả ngày HÔM QUA — test xin kỳ hôm qua
+     * trong khi phiếu hao hụt vừa tạo thuộc hôm nay, và báo cáo rỗng một cách vô lý.
+     */
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
 
     const waste = await api()
       .post('/stocktakes/wastes')
@@ -242,6 +247,60 @@ describe('Kiểm kê & hao hụt (e2e)', () => {
     // mẫu số = nhập trong kỳ + hao hụt = 0 + 2
     expect(row!.wasteRate).toBe(1)
     expect(report.body.denominator).toContain('received')
+  })
+
+  /*
+   * Giá vốn THẬT của nguyên liệu là `Decimal(14,2)` (bình quân gia quyền), nên hoá đơn hao hụt gần như
+   * luôn có phần lẻ hào. Sổ cái lại chỉ nhận đồng nguyên (`CHECK (amount = round(amount))`), nên đây
+   * là ca dễ hỏng nhất: trước khi sửa, POST wastes với giá lẻ trả 500 vì ràng buộc DB, và cả phiên
+   * kiểm kê không chốt được.
+   *
+   * Test này chạy qua HTTP + DB thật để chứng minh: giá trị báo cáo giữ đủ hào, còn dòng bút toán đã
+   * quy về đồng và vẫn cân.
+   */
+  it('giá vốn lẻ (12.000,25) vẫn ghi sổ được: bút toán về đồng nguyên, giá trị báo cáo giữ hào', async () => {
+    const shrimp = await makeIngredient(`Tôm e2e ${Date.now()}`, 10, '12000.25')
+    /*
+     * Ngày theo GIỜ VIỆT NAM, không phải UTC: máy chủ cắt kỳ báo cáo theo ngày địa phương, nên
+     * từ 00:00 đến 07:00 giờ VN thì `toISOString()` vẫn trả ngày HÔM QUA — test xin kỳ hôm qua
+     * trong khi phiếu hao hụt vừa tạo thuộc hôm nay, và báo cáo rỗng một cách vô lý.
+     */
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+
+    const waste = await api()
+      .post('/stocktakes/wastes')
+      .set(auth())
+      .send({ branchId, ingredientId: shrimp.id, quantity: 1.5, reason: 'BROKEN', occurredAt: new Date().toISOString() })
+      .expect(201)
+
+    // 1,5 × 12.000,25 = 18.000,375 -> giá trị lưu giữ 2 chữ số
+    expect(Number(waste.body.value)).toBeCloseTo(18_000.38, 2)
+
+    const entry = await prisma.ledgerEntry.findUnique({
+      where: { id: waste.body.ledgerEntryId },
+      include: { lines: { include: { account: { select: { code: true } } } } },
+    })
+    expect(entry).not.toBeNull()
+    const debit = entry!.lines.filter((line) => line.direction === 'DEBIT').reduce((total, line) => total + Number(line.amount), 0)
+    const credit = entry!.lines.filter((line) => line.direction === 'CREDIT').reduce((total, line) => total + Number(line.amount), 0)
+    // Dòng sổ đã quy về đồng nguyên và hai vế vẫn cân.
+    expect(debit).toBe(18_000)
+    expect(credit).toBe(18_000)
+    for (const line of entry!.lines) {
+      expect(Number(line.amount)).toBe(Math.round(Number(line.amount)))
+    }
+
+    // Báo cáo hao hụt vẫn thấy đúng số tiền (không bị tròn theo bút toán).
+    const report = await api()
+      .get('/stocktakes/reports/waste')
+      .query({ branchId, fromDate: today, toDate: today })
+      .set(auth())
+      .expect(200)
+    const row = (report.body.data as { ingredientId: number; wasteValue: number }[]).find(
+      (item) => item.ingredientId === shrimp.id,
+    )
+    expect(row).toBeDefined()
+    expect(row!.wasteValue).toBeCloseTo(18_000.38, 2)
   })
 
   it('đang bán hàng thì kiểm kê: chênh lệch đo tại lúc chốt, không phải mốc mở phiên', async () => {

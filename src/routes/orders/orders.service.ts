@@ -1,4 +1,5 @@
 import { resolveBranchId, resolveBranchScope } from '@/shared/service/branch.resolver'
+import type { PayableMethod } from '@/routes/orders/orders.model'
 import { BadRequestException, Injectable } from '@nestjs/common'
 
 import { OrdersRepo } from '@/routes/orders/orders.repo'
@@ -177,7 +178,7 @@ export class OrdersService {
   }: {
     guestId: number
     updatedById: number
-    method?: 'CASH'
+    method?: PayableMethod
     note?: string
   }) {
     try {

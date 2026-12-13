@@ -14,6 +14,7 @@ import { isSameAmount } from '@/shared/service/payment-hardening'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
 import { CogsService } from '@/shared/service/cogs.service'
 import { buildOrderLedgerLines } from '@/shared/service/order-ledger-lines'
+import type { PayableMethod } from '@/routes/orders/orders.model'
 import { WS_EVENTS } from '@/shared/constants/others.constant'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { AppGateway } from '@/webSockets/app.gateway'
@@ -213,7 +214,12 @@ export class OrdersRepo {
   }: {
     guestId: number
     updatedById: number
-    method?: 'CASH'
+    /**
+     * Cách khách đã trả. `TRANSFER`/`CARD` là tiền vào tài khoản NHÂN VIÊN
+     * hoặc tài khoản khác của quán — chưa vào két, nên ghi Nợ `STAFF_RECEIVABLE`
+     * chứ không phải `CASH`.
+     */
+    method?: PayableMethod
     note?: string
   }): Promise<OrderDetailType[]> {
     // Token GUEST mang userId = Guest.id -> KHONG tra bang User (co the khop nham nhan vien
@@ -291,6 +297,23 @@ export class OrdersRepo {
 
     await this.prismaService.$transaction(async (tx) => {
       const ordersIds = orders.map((order) => order.id)
+      /*
+       * Cách khách đã tr� quyết định tài khoản nhận tiền VÀ loại bút toán:
+       *
+       *  - CASH             -> Nợ CASH,            `ORDER_PAID_CASH`
+       *  - TRANSFER / CARD  -> Nợ STAFF_RECEIVABLE, `ORDER_PAID_STAFF_ACCOUNT`
+       *
+       * Vì sao không dùng CASH cho chuyển khoản/thẻ: tiền vào tài khoản của nhân viên,
+       * không vào két. Ghi CASH sẽ làm `expectedCash` của ca cao hơn tiền đếm thật
+       * và sinh khoản thiếu quỹ giả, quy trách nhiệm cho nhân viên về tiền đang ở
+       * tài khoản họ.
+       */
+      const isCash = method === 'CASH'
+      const paymentAccount = isCash ? ('CASH' as const) : ('STAFF_RECEIVABLE' as const)
+      const paidRefType = isCash ? ('ORDER_PAID_CASH' as const) : ('ORDER_PAID_STAFF_ACCOUNT' as const)
+      const keyPrefix = isCash ? 'cash' : 'staff-account'
+      const memoPrefix = isCash ? 'Thu tiền mặt' : 'Thu qua tài khoản nhân viên'
+
       // Chi chuyen don dang mo -> PAID; neu so dong khong khop thi rollback (tranh PAID + Payment FAILED)
       const updatedOrders = await tx.order.updateMany({
         where: {
@@ -340,6 +363,9 @@ export class OrdersRepo {
       // eventKey theo payment => webhook/bấm lại không bao giờ ghi 2 lần.
       for (const order of orders) {
         const { settled, outstanding } = depositByOrderId.get(order.id)!
+        // Tài khoản nhận tiền theo cách khách đã tr�: chỉ CASH mới vào két;
+        // chuyển khoản/thẻ thì vào tài khoản nhân viên ⇒ khoản phải thu.
+        // `VNPAY` không đi qua đường này (có webhook riêng).
         const lines = buildOrderLedgerLines(
           {
             grandTotal: order.grandTotal,
@@ -352,7 +378,7 @@ export class OrdersRepo {
             // tạo không được làm đổi cách ghi sổ của đơn đó.
             pricesIncludeTax: order.pricesIncludeTax,
           },
-          'CASH',
+          paymentAccount,
           { depositSettled: settled },
         )
         if (lines.length === 0) continue
@@ -386,10 +412,13 @@ export class OrdersRepo {
         await this.ledgerPosting.postEntry(
           {
             branchId: order.branchId,
-            refType: 'ORDER_PAID_CASH',
+            refType: paidRefType,
             refId: ledgerPaymentId ?? order.paymentId,
-            idempotencyKey: collected ? `cash:deposit-settle:${collected.id}` : `cash:payment:${order.paymentId}`,
-            memo: note?.trim() ? `Thu tiền mặt đơn #${order.id} — ${note.trim()}` : `Thu tiền mặt đơn #${order.id}`,
+            idempotencyKey: collected
+              ? `${keyPrefix}:deposit-settle:${collected.id}`
+              : `${keyPrefix}:payment:${order.paymentId}`,
+            memo: note?.trim() ? `${memoPrefix} đơn #${order.id} — ${note.trim()}` : `${memoPrefix} đơn #${order.id}`,
+
             lines: lines.map((line) => ({ ...line, orderId: order.id, paymentId: ledgerPaymentId ?? order.paymentId })),
           },
           tx,

@@ -192,6 +192,67 @@ describe('LedgerPostingService.postEntry', () => {
     expect(created.length + rejected.length).toBe(2)
   })
 
+  /**
+   * Số lưu xuống bảng phải là ĐỒNG NGUYÊN (ràng buộc CHECK trong migration `ledger_two_phase`), không
+   * phải hai chữ số như khai báo cột. Trước đây chỉ kiểm cân trên số chưa làm tròn, nên bút toán
+   * 250 dòng Nợ 1,004 với một dòng Có 251 vẫn qua và vào sổ với `status = POSTED`, rồi được lưu
+   * thành Nợ 250 / Có 251 — lệch 1 đồng mà DB không có ràng buộc tổng để bắt.
+   *
+   * Giờ nó bị từ chối ngay với lý do đúng: số tiền không phải đồng nguyên.
+   */
+  it('số tiền lẻ không được làm tròn ngầm thành một bút toán lệch', async () => {
+    const { service, client, entries, lines } = makeFakeDb()
+
+    await expect(
+      service.postEntry(
+        {
+          ...baseInput,
+          lines: [
+            ...Array.from({ length: 250 }, () => ({
+              accountCode: 'CASH',
+              direction: 'DEBIT' as const,
+              amount: '1.004',
+            })),
+            { accountCode: 'REVENUE_FOOD', direction: 'CREDIT' as const, amount: 251 },
+          ],
+        },
+        client,
+      ),
+    ).rejects.toThrow('Error.LedgerAmountNotWholeDong')
+
+    expect(entries).toHaveLength(0)
+    expect(lines).toHaveLength(0)
+  })
+
+  /**
+   * Ngưỡng lưu của cột tiền là ĐỒNG NGUYÊN: migration `ledger_two_phase` có
+   * `CHECK (amount > 0 AND amount = round(amount))`. Bút toán lẻ 100,50 Nợ / 100,50 Có cân ở 2 chữ số
+   * nên lọt qua mọi phép kiểm bằng JS, rồi chết ở DB với lỗi 500 — người dùng thấy "lỗi máy chủ" cho
+   * một dữ liệu mà hệ thống hoàn toàn có thể nói rõ: phải là số đồng nguyên.
+   *
+   * Chặn ở đây biến 500 thành 400 kèm lý do, và giữ đúng một ngưỡng với DB thay vì hai ngưỡng lệch
+   * nhau (2 chữ số trong code, 0 chữ số trong ràng buộc).
+   */
+  it('số tiền lẻ (không phải đồng nguyên) bị từ chối rõ ràng, không để DB trả 500', async () => {
+    const { service, client, entries, lines } = makeFakeDb()
+
+    await expect(
+      service.postEntry(
+        {
+          ...baseInput,
+          lines: [
+            { accountCode: 'CASH', direction: 'DEBIT', amount: '100.50' },
+            { accountCode: 'REVENUE_FOOD', direction: 'CREDIT', amount: '100.50' },
+          ],
+        },
+        client,
+      ),
+    ).rejects.toThrow('Error.LedgerAmountNotWholeDong')
+
+    expect(entries).toHaveLength(0)
+    expect(lines).toHaveLength(0)
+  })
+
   it('số tiền "1000" và "1000.00" cho cùng hash (không coi là xung đột)', () => {
     const a = hashEntryInput(baseInput)
     const b = hashEntryInput({

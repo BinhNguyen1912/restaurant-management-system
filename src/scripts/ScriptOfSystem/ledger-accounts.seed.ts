@@ -22,12 +22,29 @@ const ACCOUNTS: AccountSeed[] = [
   { code: 'CASH', name: 'Tiền mặt tại quầy', type: 'ASSET', isCash: true },
   { code: 'BANK', name: 'Tiền gửi ngân hàng', type: 'ASSET' },
   { code: 'VNPAY_CLEARING', name: 'Tiền VNPay chờ về', type: 'ASSET' },
+  /**
+   * Tiền khách đã trả nhưng đang nằm ở tài khoản NHÂN VIÊN (chuyển khoản, ví điện tử vào tài khoản
+   * cá nhân hoặc tài khoản khác của quán). Tiền chưa vào két nên không phải CASH; đây là khoản phải
+   * thu từ nhân viên, tất toán khi họ nộp lại (Nợ CASH/BANK / Có STAFF_RECEIVABLE).
+   *
+   * Thiếu tài khoản này thì ca đó buộc phải thu giả làm tiền mặt, và đóng ca sẽ sinh khoản thiếu quỹ
+   * giả đúng bằng số tiền đang nằm trong tài khoản nhân viên.
+   */
+  { code: 'STAFF_RECEIVABLE', name: 'Tiền nhân viên đang giữ (chờ nộp về)', type: 'ASSET' },
   { code: 'INVENTORY', name: 'Hàng tồn kho', type: 'ASSET' },
 
   // Nợ phải trả
   { code: 'TAX_PAYABLE', name: 'Thuế phải nộp', type: 'LIABILITY' },
   { code: 'DEPOSIT_LIABILITY', name: 'Tiền cọc khách trả trước', type: 'LIABILITY' },
   { code: 'TIP_PAYABLE', name: 'Tip phải trả nhân viên', type: 'LIABILITY' },
+  /**
+   * Công nợ phải trả nhà cung cấp: nhập hàng về kho làm tăng kho và phát sinh công nợ.
+   *
+   * Thiếu tài khoản này thì `INVENTORY` chỉ có vế Có (giảm khi bán) và âm dần, không bao giờ khớp
+   * với số tiền thật đã trả cho nhà cung cấp. Trả tiền là nghiệp vụ riêng
+   * (Nợ SUPPLIER_PAYABLE / Có CASH|BANK), chưa có luồng nên công nợ sẽ treo ở đây để còn đối chiếu.
+   */
+  { code: 'SUPPLIER_PAYABLE', name: 'Phải trả nhà cung cấp', type: 'LIABILITY' },
 
   // Doanh thu
   { code: 'REVENUE_FOOD', name: 'Doanh thu món ăn', type: 'REVENUE' },

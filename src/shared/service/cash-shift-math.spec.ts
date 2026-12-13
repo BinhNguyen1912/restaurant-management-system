@@ -70,4 +70,25 @@ describe('cashVarianceLines', () => {
       'CREDIT CASH_OVERAGE 50000.00',
     ])
   })
+
+  /*
+   * Tiền mặt kiểm đếm thực tế có thể lẻ hào (1.234,56đ), nhưng sổ cái chỉ nhận đồng nguyên
+   * (`CHECK (amount = round(amount))`). Dòng bút toán phải tròn về đồng, nếu không lần đóng ca lệch
+   * lẻ sẽ không ghi được sổ. Số lẻ chỉ nằm ở `cashVariance`/`CashShift`, nơi còn đối chiếu với tiền đếm.
+   */
+  it('lệch két lẻ -> dòng bút toán vẫn là đồng nguyên, hai bên cân', () => {
+    const lines = cashVarianceLines('1234.56')
+    expect(lines).toHaveLength(2)
+    for (const line of lines) {
+      expect(line.amount.equals(line.amount.toDecimalPlaces(0))).toBe(true)
+    }
+    expect(lines.map((line) => `${line.direction} ${line.accountCode} ${line.amount.toFixed(0)}`)).toEqual([
+      'DEBIT CASH 1235',
+      'CREDIT CASH_OVERAGE 1235',
+    ])
+  })
+
+  it('lệch két dưới nửa đồng thì không sinh bút toán 0 đồng', () => {
+    expect(cashVarianceLines('0.40')).toEqual([])
+  })
 })
