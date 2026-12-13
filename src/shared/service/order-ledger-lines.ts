@@ -24,7 +24,17 @@ export type LedgerLineSpec = {
   amount: Prisma.Decimal
 }
 
-export type PaymentAccount = 'CASH' | 'VNPAY_CLEARING'
+/**
+ * Tài khoản nhận tiền khi khách trả.
+ *
+ * `STAFF_RECEIVABLE` là ca khách trả qua tài khoản CỦA NHÂN VIÊN (chuyển khoản/ví điện tử vào tài
+ * khoản cá nhân hoặc tài khoản khác của quán): tiền CHƯA vào két nên không được ghi Nợ CASH. Đây là
+ * khoản phải thu từ nhân viên, đối ứng với nghiệp vụ nộp lại tiền sau đó.
+ *
+ * Ghi nhầm ca này thành CASH sẽ làm `expectedCash` của ca cao hơn tiền đếm thật và sinh khoản
+ * "thiếu quỹ" giả, quy trách nhiệm cho nhân viên về số tiền đang nằm trong tài khoản họ.
+ */
+export type PaymentAccount = 'CASH' | 'VNPAY_CLEARING' | 'STAFF_RECEIVABLE'
 
 const ZERO = new Prisma.Decimal(0)
 

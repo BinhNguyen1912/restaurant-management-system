@@ -24,6 +24,12 @@ export const LedgerRefTypeSchema = z.enum([
   'SHIFT_OPENING_FLOAT',
   /** Điều chỉnh kiểm kê / hao hụt (ticket #06, F3) — cùng lý do: thiếu là 500 khi có phiên đã chốt */
   'STOCK_ADJUSTMENT',
+  /** Khách trả qua tài khoản NHÂN VIÊN — tiền chưa vào két */
+  'ORDER_PAID_STAFF_ACCOUNT',
+  /** Nhân viên nộp lại tiền đã thu hộ */
+  'STAFF_RECEIVABLE_SETTLE',
+  /** Nhập hàng về kho: Nợ INVENTORY / Có SUPPLIER_PAYABLE (công nợ nhà cung cấp) */
+  'ORDER_INVENTORY_RECEIPT',
 ])
 
 export const LedgerEntryStatusSchema = z.enum(['DRAFT', 'POSTED'])
@@ -165,6 +171,26 @@ export const SettleVnpayClearingSchema = z.object({
   branchId: z.coerce.number().int().positive().optional(),
   note: z.string().trim().max(500).optional(),
 })
+
+/**
+ * Nhân viên nộp lại tiền đã thu hộ (khách chuyển khoản/ví điện tử vào tài khoản của họ).
+ *
+ * Nợ CASH hoặc BANK / Có STAFF_RECEIVABLE. Tách khỏi ở chỗ Nợ tài khoản nào nhận
+ * tiền: nhân viên đồm tiền mặt về quỹ thì vào két, chuyển khoản về thì vào ngân hàng.
+ * Ghi cùng một tài khoản sẽ làm sổ quỹ khai báo tiền có ở nơi khác với thực tế.
+ */
+export const SettleStaffReceivableSchema = z.object({
+  /** số tiền nhân viên nộp lại */
+  amount: z.coerce.number().positive('Số tiền phải lớn hơn 0').max(100_000_000_000, 'Số tiền quá lớn').transform((value) => Math.round(value)),
+  /** tiền về hình thức nào: vào két hay vào ngân hàng */
+  into: z.enum(['CASH', 'BANK']).default('CASH'),
+  /** mã phiếu/tham chiếu — dùng làm khoá chống trùng */
+  reference: z.string().trim().min(3, 'Mã đối soát quá ngắn').max(120),
+  branchId: z.coerce.number().int().positive().optional(),
+  note: z.string().trim().max(500).optional(),
+})
+
+export type SettleStaffReceivableType = z.infer<typeof SettleStaffReceivableSchema>
 
 export type LedgerReconciliationQueryType = z.infer<typeof LedgerReconciliationQuerySchema>
 export type LedgerReconciliationResType = z.infer<typeof LedgerReconciliationResSchema>

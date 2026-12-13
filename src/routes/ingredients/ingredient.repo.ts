@@ -1,6 +1,8 @@
 /* eslint-disable prefer-const */
-import { Injectable } from '@nestjs/common'
+import { BadRequestException, Injectable } from '@nestjs/common'
 import { PrismaService } from '@/shared/service/prisma.service'
+import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
+import { resolveBranchId } from '@/shared/service/branch.resolver'
 import { StockReceiptInput, applyStockReceipt } from '@/shared/service/stock-receipt-posting'
 import {
   CreateIngredientBodyType,
@@ -13,7 +15,10 @@ import { IngredientType, IngredientSchema } from '@/shared/models/shared-ingredi
 
 @Injectable()
 export class IngredientRepo {
-  constructor(private readonly prismaService: PrismaService) {}
+  constructor(
+    private readonly prismaService: PrismaService,
+    private readonly ledgerPosting: LedgerPostingService,
+  ) {}
   async create({
     body,
     createdById,
@@ -156,8 +161,27 @@ export class IngredientRepo {
    * ticket #08) — ở đây chỉ mở transaction cho một phiếu lẻ. Hai bản sao của phép chia bình quân gia
    * quyền sẽ lệch nhau ngay lần sửa đầu tiên, và lệch ở đây là sai giá vốn hàng bán.
    */
-  async createStockReceipt(input: StockReceiptInput) {
-    return this.prismaService.$transaction((tx) => applyStockReceipt(tx, input))
+  /**
+   * Chi nhánh để ghi bút toán nhập kho.
+   *
+   * Kho nguyên liệu dùng CHUNG toàn hệ thống (`Ingredient` không có `branchId`), nên bút toán phải
+   * chọn một chi nhánh: lấy theo người thao tác — cùng quy tắc với kiểm kê và mọi báo cáo khác
+   * (ADR 0001 D4). Không có chi nhánh thì `resolveBranchScope` ném lỗi rõ ràng thay vì ghi bút toán
+   * mồ côi.
+   */
+  async resolveReceiptBranch(actor?: { userId?: number | null; roleName?: string | null }): Promise<number> {
+    /*
+     * `resolveBranchId`, KHÔNG phải `resolveBranchScope`: đây là đường GHI, và scope trả `undefined`
+     * cho ADMIN (nghĩa "xem toàn hệ thống") — dùng nó ở đây làm bút toán mất chi nhánh. resolveBranchId
+     * luôn trả một chi nhánh, có fallback chi nhánh active đầu tiên.
+     */
+    return resolveBranchId(this.prismaService, actor ?? {})
+  }
+
+  async createStockReceipt(input: StockReceiptInput, branchId: number) {
+    return this.prismaService.$transaction((tx) =>
+      applyStockReceipt(tx, input, this.ledgerPosting, branchId),
+    )
   }
 
   /** Lịch sử nhập hàng của 1 nguyên liệu, mới nhất trước. Kèm nhà cung cấp trong danh mục. */

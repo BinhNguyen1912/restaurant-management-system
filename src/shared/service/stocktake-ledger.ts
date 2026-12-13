@@ -68,6 +68,20 @@ export type StockLedgerLine = {
 }
 
 /**
+ * Giá trị dòng đã quy về ĐỒNG NGUYÊN — ngưỡng DUY NHẤT mà sổ cái chấp nhận.
+ *
+ * Vì sao phải tròn ở đây: giá vốn nguyên liệu là `Decimal(14,2)`, nên `số lượng × giá vốn` gần như
+ * luôn có phần lẻ (1,5 × 12.000,25 = 18.000,38). Sổ cái lại chỉ nhận đồng nguyên
+ * (`CHECK (amount = round(amount))` trong migration `ledger_two_phase`) — trước đây builder trả nguyên
+ * số lẻ nên chốt kiểm kê và ghi hao hụt KHÔNG BAO GIỜ ghi được sổ.
+ *
+ * Chỉ dòng BÚT TOÁN bị tròn; giá trị tính toán (`VarianceLine.value`, `StockWaste.value`) vẫn giữ 2
+ * chữ số để báo cáo hao hụt không lệch số. Tròn nửa đồng theo ROUND_HALF_UP, cùng quy tắc với
+ * `round(amount)` của Postgres.
+ */
+const toDong = (value: Prisma.Decimal): Prisma.Decimal => value.toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+
+/**
  * Dựng bút toán điều chỉnh từ các dòng chênh lệch.
  *
  * Gộp theo tổng thay vì một cặp dòng cho mỗi nguyên liệu: chi tiết từng nguyên liệu đã nằm trong
@@ -85,20 +99,23 @@ export function buildAdjustmentLines(lines: VarianceLine[]): StockLedgerLine[] {
   }
 
   const result: StockLedgerLine[] = []
-  if (shortage.greaterThan(0)) {
+  // Tròn MỘT LẦN trên tổng, không tròn từng nguyên liệu: tròn từng dòng rồi cộng sẽ cộng dồn sai số.
+  const shortageDong = toDong(shortage)
+  const surplusDong = toDong(surplus)
+  if (shortageDong.greaterThan(0)) {
     // thiếu hàng: chi phí hao hụt tăng, tồn kho giảm
-    result.push({ accountCode: 'INVENTORY_SHRINKAGE', direction: 'DEBIT', amount: shortage.toDecimalPlaces(2) })
-    result.push({ accountCode: 'INVENTORY', direction: 'CREDIT', amount: shortage.toDecimalPlaces(2) })
+    result.push({ accountCode: 'INVENTORY_SHRINKAGE', direction: 'DEBIT', amount: shortageDong })
+    result.push({ accountCode: 'INVENTORY', direction: 'CREDIT', amount: shortageDong })
   }
-  if (surplus.greaterThan(0)) {
+  if (surplusDong.greaterThan(0)) {
     // đếm ra nhiều hơn sổ: tồn kho tăng, giảm chi phí hao hụt
-    result.push({ accountCode: 'INVENTORY', direction: 'DEBIT', amount: surplus.toDecimalPlaces(2) })
-    result.push({ accountCode: 'INVENTORY_SHRINKAGE', direction: 'CREDIT', amount: surplus.toDecimalPlaces(2) })
+    result.push({ accountCode: 'INVENTORY', direction: 'DEBIT', amount: surplusDong })
+    result.push({ accountCode: 'INVENTORY_SHRINKAGE', direction: 'CREDIT', amount: surplusDong })
   }
   return result
 }
 
-/** Giá trị một lần ghi hao hụt: số lượng × giá vốn tại lúc ghi, 2 chữ số thập phân */
+/** Giá trị một lần ghi hao hụt: số lượng × giá vốn tại lúc ghi, 2 chữ số thập phân (dùng cho báo cáo) */
 export function wasteValue(quantity: number, unitCost: Prisma.Decimal.Value): Prisma.Decimal {
   return new Prisma.Decimal(roundQty(quantity))
     .times(new Prisma.Decimal(unitCost ?? 0))
@@ -107,7 +124,7 @@ export function wasteValue(quantity: number, unitCost: Prisma.Decimal.Value): Pr
 
 /** Bút toán cho một lần ghi hao hụt ngoài phiên: luôn là thiếu hàng */
 export function buildWasteLines(quantity: number, unitCost: Prisma.Decimal.Value): StockLedgerLine[] {
-  const value = wasteValue(quantity, unitCost)
+  const value = toDong(wasteValue(quantity, unitCost))
   if (value.isZero() || value.isNegative()) return []
   return [
     { accountCode: 'INVENTORY_SHRINKAGE', direction: 'DEBIT', amount: value },

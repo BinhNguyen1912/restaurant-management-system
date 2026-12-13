@@ -102,7 +102,10 @@ export class PurchaseOrderService {
    * nguyên liệu vừa nhận.
    */
   async receive(id: number, body: ReceivePurchaseOrderType, user: AccessTokenPayload) {
-    const { order: data, receipts } = await this.purchaseOrderRepo.receive(id, body, user.userId)
+    const { order: data, receipts } = await this.purchaseOrderRepo.receive(id, body, user.userId, {
+      userId: user.userId,
+      roleName: user.roleName,
+    })
 
     await this.auditLog.recordSafe({
       actorId: user.userId,

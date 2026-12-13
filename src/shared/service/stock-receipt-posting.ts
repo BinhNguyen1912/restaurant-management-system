@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { buildStockReceiptLines } from '@/shared/service/stock-receipt-ledger'
 
 type Tx = Prisma.TransactionClient
 
@@ -35,7 +36,34 @@ export type StockReceiptInput = {
  *
  * Trả `null` khi nguyên liệu không tồn tại/đã xoá — người gọi tự ném lỗi theo ngữ cảnh của mình.
  */
-export async function applyStockReceipt(tx: Tx, input: StockReceiptInput) {
+export async function applyStockReceipt(
+  tx: Tx,
+  input: StockReceiptInput,
+  /**
+   * Sổ cái để ghi bút toán nhập kho (Nợ INVENTORY / Có SUPPLIER_PAYABLE) trong CÙNG transaction.
+   *
+   * Vì sao phải có: trước đây nhập hàng chỉ tăng tồn kho mà không ghi sổ, trong khi bán hàng ghi
+   * giá vốn (Nợ COGS / Có INVENTORY) — nên INVENTORY chỉ có vế Có và âm dần.
+   *
+   * Truyền vào thay vì tự gọi trong hàm: hàm này thuần DB, còn LedgerPostingService là Nest
+   * provider. Không truyền thì bỏ qua bước ghi sổ (dùng cho script/backfill).
+   */
+  ledgerPosting?: {
+    postEntry: (
+      entry: {
+        branchId: number
+        refType: 'ORDER_INVENTORY_RECEIPT'
+        refId: number
+        idempotencyKey: string
+        memo?: string
+        lines: { accountCode: string; direction: 'DEBIT' | 'CREDIT'; amount: Prisma.Decimal }[]
+      },
+      tx: Tx,
+    ) => Promise<{ id: number }>
+  },
+  /** chi nhánh để ghi sổ — bắt buộc khi có ledgerPosting */
+  branchId?: number,
+) {
   const ingredient = await tx.ingredient.findUnique({
     where: { id: input.ingredientId, deletedAt: null },
     select: { id: true, stock: true, unitCost: true },
@@ -83,6 +111,30 @@ export async function applyStockReceipt(tx: Tx, input: StockReceiptInput) {
       createdById: input.createdById,
     },
   })
+
+  /*
+   * Công nợ nhà cung cấp, trong CÙNG transaction: hàng đã về kho thì phải có công nợ, và ngược lại
+   * thì không có phiếu nhập nào tồn tại cả.
+   *
+   * Idempotent theo `receipt.id`: một phiếu nhập chỉ sinh một bút toán, kể cả khi request bị retry.
+   * Giá trị 0 (chưa khai đơn giá) thì bỏ qua — không bịa ra một công nợ 0 đồng.
+   */
+  if (ledgerPosting && branchId) {
+    const lines = buildStockReceiptLines(input.quantity, input.unitCost)
+    if (lines.length > 0) {
+      await ledgerPosting.postEntry(
+        {
+          branchId,
+          refType: 'ORDER_INVENTORY_RECEIPT',
+          refId: receipt.id,
+          idempotencyKey: `stock-receipt:${receipt.id}`,
+          memo: `Nhập kho ${updated.name} — ${input.quantity} × ${input.unitCost}`,
+          lines,
+        },
+        tx,
+      )
+    }
+  }
 
   return { receipt, ingredient: updated }
 }

@@ -215,4 +215,43 @@ describe('buildOrderLedgerLines', () => {
     expect(String(sum(lines, 'CREDIT'))).toBe('1000000')
     expect(() => checkBalanced(lines)).not.toThrow()
   })
+
+  /*
+   * Khách trả bằng chuyển khoản / ví điện tử — thường vào tài khoản CỦA NHÂN VIÊN đứng quầy, không
+   * vào két và không về thẳng ngân hàng của quán.
+   *
+   * Trước đây chỉ có hai đường ghi sổ (CASH, VNPAY_CLEARING), và endpoint thu tiền chỉ nhận CASH,
+   * nên ca này bị thu giả làm tiền mặt: sổ ghi "Nợ CASH" trong khi két không có đồng nào. Đóng ca thì
+   * `expectedCash` cao hơn tiền đếm thật và hệ thống sinh khoản THIẾU QUỸ GIẢ, quy trách nhiệm cho
+   * nhân viên về số tiền mà thực ra đang nằm trong tài khoản họ.
+   *
+   * Đúng phải là một khoản PHẢI THU từ nhân viên, đối ứng với nghiệp vụ nộp lại tiền sau đó.
+   */
+  it('khách trả qua tài khoản nhân viên: Nợ STAFF_RECEIVABLE, KHÔNG đụng CASH', () => {
+    const lines = buildOrderLedgerLines(
+      { grandTotal: 500_000, subtotal: 500_000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
+      'STAFF_RECEIVABLE',
+    )
+
+    expect(lines.find((line) => line.accountCode === 'STAFF_RECEIVABLE')).toMatchObject({ direction: 'DEBIT' })
+    expect(String(lines.find((line) => line.accountCode === 'STAFF_RECEIVABLE')?.amount)).toBe('500000')
+    // Không có dòng CASH nào: tiền chưa vào két thì không được ghi là đã vào két.
+    expect(lines.some((line) => line.accountCode === 'CASH')).toBe(false)
+    expect(() => checkBalanced(lines)).not.toThrow()
+  })
+
+  it('trả qua tài khoản nhân viên + đã đặt cọc: cọc vẫn tất toán, chỉ phần còn lại vào STAFF_RECEIVABLE', () => {
+    const lines = buildOrderLedgerLines(
+      { grandTotal: 1_000_000, subtotal: 1_000_000, discountTotal: 0, serviceChargeAmount: 0, taxTotal: 0 },
+      'STAFF_RECEIVABLE',
+      { depositSettled: 300_000 },
+    )
+
+    const receivable = lines.find((line) => line.accountCode === 'STAFF_RECEIVABLE')
+    const deposit = lines.find((line) => line.accountCode === 'DEPOSIT_LIABILITY')
+    expect(String(receivable?.amount)).toBe('700000')
+    expect(String(deposit?.amount)).toBe('300000')
+    expect(lines.some((line) => line.accountCode === 'CASH')).toBe(false)
+    expect(() => checkBalanced(lines)).not.toThrow()
+  })
 })

@@ -59,6 +59,13 @@ enum LedgerRefType {
   /// Kiểm kê / hao hụt (ticket #06, F3): Nợ INVENTORY_SHRINKAGE / Có INVENTORY khi thiếu,
   /// đảo lại khi thừa. KHÔNG dùng COGS: hao hụt không phải giá vốn của món đã bán.
   STOCK_ADJUSTMENT
+  /// Khách trả qua tài khoản NHÂN VIÊN (chuyển khoản/ví điện tử, tiền chưa vào két):
+  /// Nợ STAFF_RECEIVABLE / Có doanh thu, thuế... — khoản phải thu từ nhân viên.
+  ORDER_PAID_STAFF_ACCOUNT
+  /// Nhân viên nộp lại tiền đã thu hộ: Nợ CASH hoặc BANK / Có STAFF_RECEIVABLE.
+  STAFF_RECEIVABLE_SETTLE
+  /// Nhập hàng về kho: Nợ INVENTORY / Có SUPPLIER_PAYABLE (công nợ phải trả nhà cung cấp).
+  ORDER_INVENTORY_RECEIPT
 }
 
 model LedgerAccount {

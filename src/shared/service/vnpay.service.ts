@@ -538,6 +538,24 @@ export class VnPayService {
       const amount = new Prisma.Decimal(order.payment?.amount ?? 0).toDecimalPlaces(2)
       if (amount.lessThanOrEqualTo(0)) continue
 
+      /*
+       * Cọc của lượt đặt bàn (nếu có) phải được TRẢ trong CHÍNH bút toán bán hàng,
+       * đúng như nhánh tiền mặt đang làm.
+       *
+       * Trước đây, bút toán bán hàng ghi doanh thu theo `grandTotal` ĐẦY ĐỦ, rồi
+       * `settleReservationDeposit` chuyển cọc sang doanh thu LẦN NỮA: hoá đơn 1.000.000 với cọc 200.000
+       * ghi doanh thu 1.200.000. Sổ vẫn cân (hai vế đều đúng số) nên không có cảnh báo nào
+       * bắt được — chỉ có báo cáo lãi lỗ mới phát hiện ra.
+       */
+      const depositSettled =
+        !isDeposit && order.reservationId
+          ? await this.ledgerPosting.deductibleReservationDeposit({
+              reservationId: order.reservationId,
+              depositAmount: order.reservation?.depositAmount ?? null,
+              grandTotal: order.grandTotal,
+            })
+          : new Prisma.Decimal(0)
+
       const lines = isDeposit
         ? [
             { accountCode: 'VNPAY_CLEARING', direction: 'DEBIT' as const, amount },
@@ -555,6 +573,7 @@ export class VnPayService {
               pricesIncludeTax: order.pricesIncludeTax,
             },
             'VNPAY_CLEARING',
+            { depositSettled },
           )
       if (lines.length === 0) continue
 
@@ -575,13 +594,8 @@ export class VnPayService {
         await this.cogsService.postOrderCogs({ orderId: order.id, branchId: order.branchId }, tx)
       }
 
-      // Đơn tất toán của reservation: chuyển cọc sang doanh thu (bút toán RIÊNG, idempotent theo reservation)
-      if (!isDeposit && order.reservationId) {
-        await this.ledgerPosting.settleReservationDeposit(
-          { reservationId: order.reservationId, grandTotal: order.grandTotal, branchId: order.branchId, orderId: order.id },
-          tx,
-        )
-      }
+      // KHÔNG gọi `settleReservationDeposit` ở đây nữa: cọc đã được tất toán
+      // ngay trong bút toán trên (Nợ DEPOSIT_LIABILITY) — gọi thêm là ghi doanh thu hai lần.
     }
   }
 

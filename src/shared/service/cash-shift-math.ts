@@ -60,9 +60,16 @@ export type CashVarianceLine = { accountCode: string; direction: 'DEBIT' | 'CRED
  *  - thieu: Nợ CASH_SHORTAGE (chi phi) / Có CASH (tien mat giam)
  *  - thua : Nợ CASH / Có CASH_OVERAGE (thu nhap khac)
  *  - khop : khong co but toan
+ *
+ * Dòng bút toán được quy về ĐỒNG NGUYÊN vì sổ cái chỉ nhận đồng nguyên
+ * (`CHECK (amount = round(amount))` trong migration `ledger_two_phase`). Tiền đếm thực tế có thể lẻ
+ * hào (1.234,56đ), nên không tròn ở đây thì lần đóng ca lệch lẻ sẽ KHÔNG ghi được sổ.
+ *
+ * Chỉ dòng bút toán bị tròn; `cashVariance` và `CashShift` vẫn giữ số lẻ để đối chiếu với tiền đếm.
+ * Lệch dưới nửa đồng tròn thành 0 -> không sinh bút toán 0 đồng.
  */
 export function cashVarianceLines(variance: Prisma.Decimal.Value): CashVarianceLine[] {
-  const amount = money(variance)
+  const amount = money(variance).toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
   if (amount.isZero()) return []
 
   const abs = amount.abs()

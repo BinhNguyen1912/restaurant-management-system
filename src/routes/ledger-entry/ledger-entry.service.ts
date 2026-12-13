@@ -8,6 +8,7 @@ import {
   LedgerEntryQueryType,
   LedgerReconciliationQueryType,
   SettleVnpayClearingType,
+  SettleStaffReceivableType,
 } from '@/routes/ledger-entry/ledger-entry.model'
 import { LedgerIntegrityService } from '@/shared/service/ledger-integrity.service'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
@@ -141,44 +142,127 @@ export class LedgerEntryService {
     // Bấm lại cùng mã sao kê -> trả về bút toán cũ (idempotent), KHÔNG kiểm số dư nữa
     // (vì lần trước đã trừ vào tiền chờ về rồi).
     const idempotencyKey = `vnpay-settle:${data.reference}`
-    const existing = await this.prismaService.ledgerEntry.findUnique({
-      where: { idempotencyKey },
-      select: { id: true },
-    })
 
-    const balance = await this.reconciliationRepo.clearingBalance(branchId)
-    if (!existing && amount.greaterThan(balance)) {
-      throw new BadRequestException(
-        `Số tiền chuyển (${amount.toFixed(0)}đ) lớn hơn tiền VNPay đang chờ về (${balance.toFixed(0)}đ)`,
+    /**
+     * Đọc số dư và ghi bút toán trong CÙNG transaction, giữ khoá dòng tài khoản VNPAY_CLEARING.
+     *
+     * Trước đây hai bước rời nhau: hai lệnh chuyển tiền cùng lúc với hai mã sao kê khác nhau đều
+     * đọc số dư cũ, cùng thấy "còn đủ" và cùng ghi — VNPAY_CLEARING âm, BANK khai có tiền chưa
+     * nhận. Khoá dòng tài khoản làm lệnh thứ hai chờ lệnh đầu commit rồi mới đọc số dư mới.
+     */
+    return await this.prismaService.$transaction(async (tx) => {
+      const existing = await tx.ledgerEntry.findUnique({
+        where: { idempotencyKey },
+        select: { id: true },
+      })
+
+      await this.reconciliationRepo.lockAccount('VNPAY_CLEARING', tx)
+      const balance = await this.reconciliationRepo.clearingBalance(branchId, tx)
+      if (!existing && amount.greaterThan(balance)) {
+        throw new BadRequestException(
+          `Số tiền chuyển (${amount.toFixed(0)}đ) lớn hơn tiền VNPay đang chờ về (${balance.toFixed(0)}đ)`,
+        )
+      }
+
+      const entry = await this.ledgerPosting.postEntry(
+        {
+          branchId,
+          refType: 'VNPAY_SETTLEMENT',
+          // refId: dùng 0 vì chứng từ là sao kê ngân hàng, không phải payment
+          refId: 0,
+          idempotencyKey,
+          // memo phải TẤT ĐỊNH theo (mã sao kê + số tiền): postEntry hash cả memo nên nếu nhét
+          // ghi chú tự do vào đây thì bấm lại cùng giao dịch sẽ bị coi là "nội dung khác" (409).
+          memo: `Đối soát VNPay — sao kê ${data.reference}, ${amount.toFixed(0)}đ`,
+          lines: [
+            { accountCode: 'BANK', direction: 'DEBIT', amount },
+            { accountCode: 'VNPAY_CLEARING', direction: 'CREDIT', amount },
+          ],
+        },
+        tx,
       )
-    }
 
-    const entry = await this.ledgerPosting.postEntry({
-      branchId,
-      refType: 'VNPAY_SETTLEMENT',
-      // refId: dùng 0 vì chứng từ là sao kê ngân hàng, không phải payment
-      refId: 0,
-      idempotencyKey,
-      // memo phải TẤT ĐỊNH theo (mã sao kê + số tiền): postEntry hash cả memo nên nếu nhét
-      // ghi chú tự do vào đây thì bấm lại cùng giao dịch sẽ bị coi là "nội dung khác" (409).
-      memo: `Đối soát VNPay — sao kê ${data.reference}, ${amount.toFixed(0)}đ`,
-      lines: [
-        { accountCode: 'BANK', direction: 'DEBIT', amount },
-        { accountCode: 'VNPAY_CLEARING', direction: 'CREDIT', amount },
-      ],
+      return {
+        message: 'Success.SettleVnpayClearing',
+        data: {
+          ledgerEntryId: entry.id,
+          created: entry.created,
+          branchId,
+          amount: amount.toNumber(),
+          reference: data.reference,
+          clearingBalanceAfter: (
+            await this.reconciliationRepo.clearingBalance(branchId, tx)
+          ).toNumber(),
+        },
+      }
     })
+  }
 
-    return {
-      message: 'Success.SettleVnpayClearing',
-      data: {
-        ledgerEntryId: entry.id,
-        created: entry.created,
-        branchId,
-        amount: amount.toNumber(),
-        reference: data.reference,
-        clearingBalanceAfter: (await this.reconciliationRepo.clearingBalance(branchId)).toNumber(),
-      },
-    }
+  /**
+   * Nhân viên nộp lại tiền đã thu hộ: Nợ CASH/BANK / Có STAFF_RECEIVABLE.
+   *
+   * Tại sao cần bước này: khách chuyển khoản vào tài khoản nhân viên thì
+   * doanh thu đã ghi Nợ STAFF_RECEIVABLE, nhưng tiền vẫn chưa ở quỹ. Không có bước
+   * này thì khoản phải thu treo mãi và sổ quỹ không bao giờ khớp với tiền thật.
+   *
+   * Idempotent theo `reference`: bấm lưu hai lần cùng một phiếu nộp không sinh hai bút toán.
+   * Không cho nộp vượt số dư đang giữ: nộp nhiều hơn số đã thu hộ là
+   * ghi Có CASH/BANK không có nguồn — làm sổ quỹ tăng tiền không có thật.
+   */
+  async settleStaffReceivable(data: SettleStaffReceivableType) {
+    const branchId = data.branchId ?? (await this.resolveDefaultBranchId())
+    const amount = new Prisma.Decimal(data.amount)
+    const idempotencyKey = `staff-receivable:${data.reference}`
+
+    return await this.prismaService.$transaction(async (tx) => {
+      const existing = await tx.ledgerEntry.findUnique({
+        where: { idempotencyKey },
+        select: { id: true },
+      })
+
+      await this.reconciliationRepo.lockAccount('STAFF_RECEIVABLE', tx)
+      const balance = await this.reconciliationRepo.staffReceivableBalance(branchId, tx)
+      if (!existing && amount.greaterThan(balance)) {
+        throw new BadRequestException(
+          `Số tiền nộp (${amount.toFixed(0)}đ) lớn hơn tiền nhân viên đang giữ (${balance.toFixed(0)}đ)`,
+        )
+      }
+
+      const entry = await this.ledgerPosting.postEntry(
+        {
+          branchId,
+          refType: 'STAFF_RECEIVABLE_SETTLE',
+          // refId: 0 — chứng từ là phiếu nộp tiền của nhân viên, không phải một dòng dữ liệu nào
+          // trong hệ thống. Cùng quy ước với VNPAY_SETTLEMENT ở trên; KHÔNG thêm hai loại này vào
+          // RECEIVING_REF_TYPES, vì `refId: 0` sẽ bị ghép nhầm sang payment id 0.
+          refId: 0,
+          idempotencyKey,
+          memo: data.note?.trim()
+            ? `Nhân viên nộp tiền thu hộ — ${data.reference} — ${data.note.trim()}`
+            : `Nhân viên nộp tiền thu hộ — ${data.reference}`,
+          lines: [
+            { accountCode: data.into, direction: 'DEBIT', amount },
+            { accountCode: 'STAFF_RECEIVABLE', direction: 'CREDIT', amount },
+          ],
+        },
+        tx,
+      )
+
+      return {
+        message: 'Success.SettleStaffReceivable',
+        data: {
+          ledgerEntryId: entry.id,
+          created: entry.created,
+          branchId,
+          amount: amount.toNumber(),
+          into: data.into,
+          reference: data.reference,
+          staffReceivableAfter: (
+            await this.reconciliationRepo.staffReceivableBalance(branchId, tx)
+          ).toNumber(),
+        },
+      }
+    })
   }
 
   private async resolveDefaultBranchId(): Promise<number> {

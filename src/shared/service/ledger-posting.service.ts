@@ -38,6 +38,12 @@ export type LedgerRefType =
    * tài khoản là mất khả năng đọc "kỳ này bán được bao nhiêu, mất bao nhiêu".
    */
   | 'STOCK_ADJUSTMENT'
+  /** Khách trả qua tài khoản NHÂN VIÊN: Nợ STAFF_RECEIVABLE / Có doanh thu... — tiền chưa vào két, là khoản phải thu từ nhân viên. */
+  | 'ORDER_PAID_STAFF_ACCOUNT'
+  /** Nhân viên nộp lại tiền đã thu hộ: Nợ CASH hoặc BANK / Có STAFF_RECEIVABLE. */
+  | 'STAFF_RECEIVABLE_SETTLE'
+  /** Nhập hàng về kho: Nợ INVENTORY / Có SUPPLIER_PAYABLE (công nợ nhà cung cấp). */
+  | 'ORDER_INVENTORY_RECEIPT'
 
 export type PostEntryInput = {
   branchId: number
@@ -607,6 +613,27 @@ export class LedgerPostingService {
 
     // Bất biến Σ Nợ = Σ Có + tiền > 0 (ném lỗi trước khi chạm DB)
     checkBalanced(input.lines as LedgerLineLike[])
+
+    /*
+     * Ngưỡng lưu là ĐỒNG NGUYÊN, không phải `Decimal(14,2)` như khai báo cột: migration
+     * `ledger_two_phase` đặt `CHECK (amount > 0 AND amount = round(amount))`.
+     *
+     * Vì sao phải chặn ở đây thay vì để DB làm: một bút toán lẻ 100,50 / 100,50 cân ở hai chữ số nên
+     * lọt qua phép kiểm cân, rồi chết ở ràng buộc CHECK và người dùng nhận lỗi 500 "máy chủ" cho một
+     * dữ liệu mà hệ thống thừa sức nói rõ. Chặn trước biến 500 thành 400 kèm lý do cụ thể.
+     *
+     * Vì sao là "cả dòng phải nguyên" chứ không "làm tròn rồi kiểm lại": tự làm tròn hộ là bịa số vào
+     * sổ — phần lẻ thuộc tài khoản nào là việc của người lập bút toán. Đồng thời, khi mọi dòng đã là
+     * số nguyên thì phép kiểm cân phía trên (chạy trên số chính xác) là ĐỦ: không còn chỗ cho việc
+     * "cân trước làm tròn, lệch sau làm tròn" (250 dòng Nợ 1,004 với một dòng Có 251 từng ghi xuống
+     * thành Nợ 250 / Có 251). Một ngưỡng duy nhất, trùng đúng ràng buộc DB.
+     */
+    input.lines.forEach((line) => {
+      const amount = new Prisma.Decimal(line.amount)
+      if (!amount.equals(amount.toDecimalPlaces(0))) {
+        throw new BadRequestException('Error.LedgerAmountNotWholeDong')
+      }
+    })
   }
 }
 

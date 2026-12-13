@@ -13,6 +13,7 @@ import {
   LedgerIntegrityResDTO,
   LedgerReconciliationQueryDTO,
   LedgerReconciliationResDTO,
+  SettleStaffReceivableDTO,
   SettleVnpayClearingDTO,
 } from '@/routes/ledger-entry/ledger-entry.dtos'
 
@@ -59,6 +60,12 @@ export class LedgerEntryController {
   @Post('vnpay-clearing/settle')
   async settle(@Body() body: SettleVnpayClearingDTO) {
     return await this.ledgerEntryService.settleVnpayClearing(body)
+  }
+
+  /** Nhân viên nộp lại tiền thu hộ (khách chuyển khoản vào tài khoản nhân viên) */
+  @Post('staff-receivable/settle')
+  async settleStaff(@Body() body: SettleStaffReceivableDTO) {
+    return await this.ledgerEntryService.settleStaffReceivable(body)
   }
 
   /** Sổ có cân không: tổng Nợ/Có + bất thường */

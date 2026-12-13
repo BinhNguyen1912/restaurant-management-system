@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common'
+import { Prisma } from '@prisma/client'
 import { PrismaService } from '@/shared/service/prisma.service'
+import { RECEIVING_REF_TYPE_LIST } from '@/shared/constants/ledger.constant'
 
 export type LedgerIntegrityReport = {
   ok: boolean
@@ -66,6 +68,15 @@ export class LedgerIntegrityService {
      * xử lý được. `orderId` có thể null (payment không gắn đơn), nên trả cả `branchId`, `paidAt`,
      * `method` và `transactionId` để đối chiếu với sao kê.
      */
+    /**
+     * Danh sách refType “đã thu tiền thật”, lấy từ MỘT nguồn (`RECEIVING_REF_TYPES`).
+     * Trước đây hai câu SQL hard-code cùng một danh sách, nên thêm một kênh thanh toán
+     * mới (ví dụ chuyển khoản vào tài khoản nhân viên) sẽ làm cả hai câu cùng
+     * lệch một lúc — và triệu chứng “đã thu mà chưa ghi sổ” sẽ báo động giả.
+     */
+    const receivingRefTypes = Prisma.raw(
+      RECEIVING_REF_TYPE_LIST.map((refType) => `'${refType}'`).join(', '),
+    )
     const missingEntries = await this.prismaService.$queryRaw<
       {
         id: number
@@ -87,18 +98,40 @@ export class LedgerIntegrityService {
         AND NOT EXISTS (
           SELECT 1 FROM "LedgerEntry" e
           WHERE e."refId" = p.id
-            AND e."refType" IN ('ORDER_PAID_CASH', 'ORDER_PAID_VNPAY', 'RESERVATION_DEPOSIT')
+            AND e."refType" IN (${receivingRefTypes})
             AND e.status = 'POSTED'
         )
       ORDER BY p."paidAt" DESC NULLS LAST, p.id DESC
       LIMIT 50
     `
 
+    /**
+     * Tổng số khoản thiếu, KHÔNG phải số dòng mẫu bên trên.
+     *
+     * `LIMIT 50` chỉ để danh sách mở ra được chứ không đổ hàng nghìn dòng vào một response; lấy
+     * `missingEntries.length` làm con số thì sổ thiếu 120 khoản mà màn hình báo "50" — người trực
+     * tưởng đã xử lý hết, trong khi 70 khoản còn lại vẫn chưa có bút toán. Cùng điều kiện với câu
+     * trên, kể cả việc bỏ qua chi nhánh đã tắt.
+     */
+    const [missingCount] = await this.prismaService.$queryRaw<{ count: number }[]>`
+      SELECT count(*)::int AS count
+      FROM "Payment" p
+      JOIN "Branch" b ON b.id = p."branchId"
+      WHERE p.status = 'SUCCESS'
+        AND b."isActive" = true
+        AND NOT EXISTS (
+          SELECT 1 FROM "LedgerEntry" e
+          WHERE e."refId" = p.id
+            AND e."refType" IN (${receivingRefTypes})
+            AND e.status = 'POSTED'
+        )
+    `
+
     const report: LedgerIntegrityReport = {
       ok: false,
       unbalancedEntries: Number(unbalanced?.count ?? 0),
       staleDrafts: Number(staleDrafts?.count ?? 0),
-      paidPaymentsWithoutEntry: missingEntries.length,
+      paidPaymentsWithoutEntry: Number(missingCount?.count ?? 0),
       unpostedPayments: missingEntries.map((row) => ({
         id: row.id,
         amount: Number(row.amount),

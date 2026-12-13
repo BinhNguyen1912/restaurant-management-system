@@ -225,8 +225,18 @@ export const GuestIdParamSchema = z.object({
  * GET, nên bị prefetch/retry/crawler gọi hộ và không có body để ghi rõ phương thức thu. Chỉ nhận
  * `CASH`; VNPay đi qua luồng tạo URL thanh toán riêng (có webhook xác nhận).
  */
+/**
+ * Các cách khách có thể tr� tại quầy mà KHÔNG đi qua VNPay.
+ *
+ * `TRANSFER` (chuyển khoản) và `CARD` (thẻ) gắn liền với tài khoản nhân tiền
+ * riêng của quán/nhân viên: tiền chưa vào két, nên ghi Nợ STAFF_RECEIVABLE và tất toán
+ * khi nhân viên nộp lại. VNPay không nằm trong đây vì nó có webhook xác nhận riêng.
+ */
+export const PAYABLE_METHODS = ['CASH', 'TRANSFER', 'CARD'] as const
+export type PayableMethod = (typeof PAYABLE_METHODS)[number]
+
 export const PayGuestOrdersSchema = z.object({
-  method: z.enum(['CASH']).default('CASH'),
+  method: z.enum(PAYABLE_METHODS).default('CASH'),
   /** ghi chú thu tiền (tuỳ chọn) — vào audit log */
   note: z.string().trim().max(255).optional(),
 })
