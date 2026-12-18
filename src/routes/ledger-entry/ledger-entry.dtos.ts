@@ -11,6 +11,8 @@ import {
   LedgerReconciliationResSchema,
   SettleVnpayClearingSchema,
   SettleStaffReceivableSchema,
+  TrialBalanceQuerySchema,
+  TrialBalanceResSchema,
 } from '@/routes/ledger-entry/ledger-entry.model'
 
 export class LedgerEntryQueryDTO extends createZodDto(LedgerEntryQuerySchema) {}
@@ -27,3 +29,5 @@ export class CashBookResDTO extends createZodDto(CashBookResSchema) {}
 
 export class CashBookLineQueryDTO extends createZodDto(CashBookLineQuerySchema) {}
 export class CashBookLineResDTO extends createZodDto(CashBookLineResSchema) {}
+export class TrialBalanceQueryDTO extends createZodDto(TrialBalanceQuerySchema) {}
+export class TrialBalanceResDTO extends createZodDto(TrialBalanceResSchema) {}

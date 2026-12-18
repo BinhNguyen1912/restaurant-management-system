@@ -284,3 +284,51 @@ export const CashBookLineResSchema = z.object({
 })
 
 export type CashBookLineQueryType = z.infer<typeof CashBookLineQuerySchema>
+
+/**
+ * Bảng cân đối phát sinh (trial balance) — công cụ để KIỂM CHỨNG hạch toán.
+ *
+ * Nhật ký trả lời "bút toán nào đã ghi"; bảng này trả lời "số dư từng tài khoản có hợp lý
+ * không". Thiếu vế thứ hai thì không ai phát hiện được lỗi kiểu INVENTORY bị ghi Có 1 tỷ mà chỉ
+ * có 230k nhập kho: sổ vẫn CÂN (Nợ = Có) nhưng kho là số âm — một tài khoản ASSET âm là dấu hiệu
+ * hạch toán sai, không phải "đang nợ kho".
+ *
+ * Quy ước dấu: `closing` = đầu kỳ + Σ Nợ trong kỳ − Σ Có trong kỳ, giữ nguyên dấu gốc của sổ.
+ * ASSET/EXPENSE dương là bình thường; LIABILITY/EQUITY/REVENUE âm là bình thường (chúng tăng bằng
+ * Có). Vì vậy `abnormal` mới là thứ cần nhìn — nó nói tài khoản đang lệch khỏi bản chất.
+ */
+export const TrialBalanceQuerySchema = z.object({
+  fromDate: z.string().trim().optional(),
+  toDate: z.string().trim().optional(),
+  branchId: z.coerce.number().int().positive().optional(),
+})
+
+export const TrialBalanceResSchema = z.object({
+  fromDate: z.string().nullable(),
+  toDate: z.string().nullable(),
+  branchId: z.number().nullable(),
+  accounts: z.array(
+    z.object({
+      code: z.string(),
+      name: z.string(),
+      type: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
+      opening: moneyOutputSchema,
+      debit: moneyOutputSchema,
+      credit: moneyOutputSchema,
+      closing: moneyOutputSchema,
+      /** số dư đi ngược bản chất tài khoản — đây là chỗ cần điều tra */
+      abnormal: z.boolean(),
+    }),
+  ),
+  totals: z.object({
+    debit: moneyOutputSchema,
+    credit: moneyOutputSchema,
+    /** Σ Nợ − Σ Có toàn sổ; khác 0 là sổ lệch */
+    difference: moneyOutputSchema,
+    abnormalAccounts: z.number(),
+  }),
+})
+
+export type TrialBalanceQueryType = z.infer<typeof TrialBalanceQuerySchema>
+export type TrialBalanceResType = z.infer<typeof TrialBalanceResSchema>
+

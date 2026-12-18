@@ -15,6 +15,8 @@ import {
   LedgerReconciliationResDTO,
   SettleStaffReceivableDTO,
   SettleVnpayClearingDTO,
+  TrialBalanceQueryDTO,
+  TrialBalanceResDTO,
 } from '@/routes/ledger-entry/ledger-entry.dtos'
 
 @Controller('ledger')
@@ -44,6 +46,16 @@ export class LedgerEntryController {
     @ActiveUser() user: AccessTokenPayload,
   ) {
     return await this.ledgerEntryService.cashBookLines({ ...query, account }, {
+      userId: user.userId,
+      roleName: user.roleName,
+    })
+  }
+
+  /** Bảng cân đối phát sinh: số dư từng tài khoản — dùng để KIỂM CHỨNG hạch toán */
+  @Get('trial-balance')
+  @ZodSerializerDto(TrialBalanceResDTO)
+  async trialBalance(@Query() query: TrialBalanceQueryDTO, @ActiveUser() user: AccessTokenPayload) {
+    return await this.ledgerEntryService.trialBalance(query, {
       userId: user.userId,
       roleName: user.roleName,
     })

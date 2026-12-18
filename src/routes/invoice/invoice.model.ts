@@ -85,7 +85,59 @@ export const InvoiceSchema = z.object({
   issuedById: z.number().nullable(),
 })
 
+/**
+ * Danh sách phiếu tính tiền (bản rút gọn).
+ *
+ * `InvoiceSchema` mang theo `itemsSnapshot` và `taxLines` — hai khối JSON lớn chỉ cần khi IN một
+ * phiếu. Trả chúng cho cả trang danh sách 20 dòng là tự làm chậm query mà không ai dùng tới, nên
+ * bản danh sách chỉ giữ các cột để đọc và đối chiếu.
+ */
+export const InvoiceListItemSchema = z.object({
+  id: z.number(),
+  branchId: z.number(),
+  orderId: z.number(),
+  code: z.string(),
+  customerName: z.string(),
+  customerPhone: z.string().nullable(),
+  subtotal: moneyOutputSchema,
+  discountTotal: moneyOutputSchema,
+  serviceChargeAmount: moneyOutputSchema,
+  taxTotal: moneyOutputSchema,
+  tipAmount: moneyOutputSchema,
+  grandTotal: moneyOutputSchema,
+  currency: z.string(),
+  note: z.string().nullable(),
+  issuedAt: z.date(),
+  issuedById: z.number().nullable(),
+})
+
+export const InvoiceListQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(100).default(20),
+  /** lọc theo ngày cấp phiếu (yyyy-mm-dd) */
+  fromDate: z.string().trim().optional(),
+  toDate: z.string().trim().optional(),
+  /** tìm theo số phiếu, tên khách, SĐT, hoặc mã đơn */
+  search: z.string().trim().optional(),
+  branchId: z.coerce.number().int().positive().optional(),
+})
+
 export const InvoiceListResSchema = z.object({ data: z.array(InvoiceSchema) })
+
+export const InvoicePageResSchema = z.object({
+  data: z.array(InvoiceListItemSchema),
+  totalItems: z.number(),
+  totalPages: z.number(),
+  page: z.number(),
+  limit: z.number(),
+  /** tổng tiền của TOÀN BỘ kết quả lọc, không chỉ trang hiện tại */
+  totals: z.object({
+    grandTotal: moneyOutputSchema,
+    taxTotal: moneyOutputSchema,
+  }),
+})
+
+export type InvoiceListQueryType = z.infer<typeof InvoiceListQuerySchema>
 
 export type IssueInvoiceType = z.infer<typeof IssueInvoiceSchema>
 export type InvoiceType = z.infer<typeof InvoiceSchema>

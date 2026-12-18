@@ -279,6 +279,54 @@ export class LedgerEntryRepo {
       outflow: Number(sums.find((row) => row.direction === 'CREDIT')?._sum.amount ?? 0),
     }
   }
+
+  /**
+   * Bảng cân đối phát sinh: mỗi tài khoản một dòng, tách đầu kỳ / phát sinh trong kỳ / cuối kỳ.
+   *
+   * Một câu SQL gộp thay vì `findMany` rồi cộng trong JS: sổ có thể vài chục nghìn dòng, kéo hết
+   * về Node để cộng là cách chắc chắn làm chậm trang và tốn RAM.
+   *
+   * Đầu kỳ dùng `CASE WHEN ... < fromDate` trong CÙNG lượt quét, không chạy câu thứ hai: nếu tách
+   * hai truy vấn thì một bút toán ghi vào giữa hai câu sẽ bị tính hai lần hoặc bị bỏ sót, và bảng
+   * sẽ lệch đúng vào lúc sổ đang có phát sinh — tức lúc cần nó đúng nhất.
+   */
+  async trialBalance(query: { fromDate?: string; toDate?: string; branchId?: number }) {
+    type Row = {
+      code: string
+      name: string
+      type: 'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE'
+      opening: Prisma.Decimal
+      debit: Prisma.Decimal
+      credit: Prisma.Decimal
+    }
+
+    const fromDate = query.fromDate ?? null
+    const toDate = query.toDate ?? null
+    const branchId = query.branchId ?? null
+
+    return await this.prismaService.$queryRaw<Row[]>`
+      SELECT
+        a.code,
+        a.name,
+        a.type::text AS type,
+        COALESCE(SUM(CASE WHEN ${fromDate}::date IS NOT NULL AND e."occurredAt" < ${fromDate}::date
+                          THEN (CASE WHEN l.direction = 'DEBIT' THEN l.amount ELSE -l.amount END)
+                          ELSE 0 END), 0) AS opening,
+        COALESCE(SUM(CASE WHEN (${fromDate}::date IS NULL OR e."occurredAt" >= ${fromDate}::date)
+                          AND (${toDate}::date IS NULL OR e."occurredAt" < (${toDate}::date + interval '1 day'))
+                          AND l.direction = 'DEBIT' THEN l.amount ELSE 0 END), 0) AS debit,
+        COALESCE(SUM(CASE WHEN (${fromDate}::date IS NULL OR e."occurredAt" >= ${fromDate}::date)
+                          AND (${toDate}::date IS NULL OR e."occurredAt" < (${toDate}::date + interval '1 day'))
+                          AND l.direction = 'CREDIT' THEN l.amount ELSE 0 END), 0) AS credit
+      FROM "LedgerAccount" a
+      JOIN "LedgerLine" l ON l."accountId" = a.id
+      JOIN "LedgerEntry" e ON e.id = l."entryId"
+      WHERE e.status = 'POSTED'
+        AND (${branchId}::int IS NULL OR e."branchId" = ${branchId}::int)
+      GROUP BY a.code, a.name, a.type
+      ORDER BY a.code
+    `
+  }
 }
 
 /**
@@ -482,4 +530,6 @@ export class LedgerReconciliationRepo {
       checkedAt: new Date(),
     }
   }
+
 }
+

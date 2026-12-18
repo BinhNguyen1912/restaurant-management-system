@@ -6,6 +6,7 @@ import { normalizeCustomerPhone } from '@/routes/customer/customer.identity'
 import { OrderStatus, PaymentStatus } from '@/shared/constants/order.constant'
 import { IssueInvoiceType, InvoiceBranchSnapshotType, InvoiceLineSnapshotType, InvoiceTaxLineType } from '@/routes/invoice/invoice.model'
 import { computeOrderMoney } from '@/shared/service/order-money'
+import { buildInvoiceListWhere } from '@/routes/invoice/invoice-list-query'
 
 /**
  * Cấp phiếu tính tiền cho một đơn ĐÃ THU TIỀN.
@@ -49,6 +50,72 @@ export class InvoiceRepo {
     return (await this.prismaService.invoice.findFirst({
       where: { orderId, ...(branchId ? { branchId } : {}) },
     }))
+  }
+
+  /**
+   * Danh sách phiếu tính tiền trong kỳ.
+   *
+   * Chọn cột tường minh thay vì `include` cả bản ghi: `itemsSnapshot`/`taxLines` là JSON của từng
+   * món, chỉ cần khi in. Kéo chúng cho 20 dòng mỗi trang là trả về hàng trăm KB mà màn hình danh
+   * sách không đọc tới.
+   *
+   * `search` nhận cả số phiếu, tên khách, SĐT và mã đơn: người tra cứu có trong tay cái gì thì gõ
+   * cái đó, chứ không phải đoán đúng một trường.
+   */
+  async list(query: {
+    page: number
+    limit: number
+    fromDate?: string
+    toDate?: string
+    search?: string
+    branchId?: number
+  }) {
+    // `where` dựng ở module riêng để test được: xem `invoice-list-query.ts`.
+    const where = buildInvoiceListWhere(query)
+
+    const [data, totalItems, sums] = await Promise.all([
+      this.prismaService.invoice.findMany({
+        where,
+        orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+        select: {
+          id: true,
+          branchId: true,
+          orderId: true,
+          code: true,
+          customerName: true,
+          customerPhone: true,
+          subtotal: true,
+          discountTotal: true,
+          serviceChargeAmount: true,
+          taxTotal: true,
+          tipAmount: true,
+          grandTotal: true,
+          currency: true,
+          note: true,
+          issuedAt: true,
+          issuedById: true,
+        },
+      }),
+      this.prismaService.invoice.count({ where }),
+      this.prismaService.invoice.aggregate({
+        where,
+        _sum: { grandTotal: true, taxTotal: true },
+      }),
+    ])
+
+    return {
+      data,
+      totalItems,
+      totalPages: Math.max(1, Math.ceil(totalItems / query.limit)),
+      page: query.page,
+      limit: query.limit,
+      totals: {
+        grandTotal: sums._sum.grandTotal ?? new Prisma.Decimal(0),
+        taxTotal: sums._sum.taxTotal ?? new Prisma.Decimal(0),
+      },
+    }
   }
 
   async issue({

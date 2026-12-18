@@ -3,8 +3,9 @@ import { resolveBranchScope } from '@/shared/service/branch.resolver'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { InvoiceNotFoundException } from '@/routes/invoice/invoice.error'
 import { InvoiceRepo } from '@/routes/invoice/invoice.repo'
-import { IssueInvoiceType } from '@/routes/invoice/invoice.model'
+import { InvoiceListQueryType, IssueInvoiceType } from '@/routes/invoice/invoice.model'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
+import { toMoneyNumbers } from '@/shared/service/money-serializer'
 
 @Injectable()
 export class InvoiceService {
@@ -28,6 +29,15 @@ export class InvoiceService {
       actorRole: user.roleName,
       branchId,
     })
+  }
+
+  /** Danh sách phiếu tính tiền — phạm vi chi nhánh như mọi đường đọc sổ */
+  async list(query: InvoiceListQueryType, user: AccessTokenPayload) {
+    const branchId = await resolveBranchScope(this.prismaService, {
+      userId: user.userId,
+      roleName: user.roleName,
+    })
+    return toMoneyNumbers(await this.invoiceRepo.list({ ...query, branchId: branchId ?? undefined }))
   }
 
   async getById(id: number, user: AccessTokenPayload) {

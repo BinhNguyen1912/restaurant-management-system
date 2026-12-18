@@ -9,9 +9,11 @@ import {
   LedgerReconciliationQueryType,
   SettleVnpayClearingType,
   SettleStaffReceivableType,
+  TrialBalanceQueryType,
 } from '@/routes/ledger-entry/ledger-entry.model'
 import { LedgerIntegrityService } from '@/shared/service/ledger-integrity.service'
 import { LedgerPostingService } from '@/shared/service/ledger-posting.service'
+import { buildTrialBalanceRow } from '@/routes/ledger-entry/trial-balance'
 import { PrismaService } from '@/shared/service/prisma.service'
 import { toMoneyNumbers } from '@/shared/service/money-serializer'
 import { resolveBranchScope } from '@/shared/service/branch.resolver'
@@ -60,6 +62,41 @@ export class LedgerEntryService {
       fromDate: toDay(query.fromDate) ?? `${today.slice(0, 7)}-01`,
       toDate: toDay(query.toDate) ?? today,
     }
+  }
+
+  /**
+   * Bảng cân đối phát sinh — trả lời "hạch toán có đúng không" ở mức tài khoản.
+   *
+   * `abnormal` là trường quan trọng nhất: sổ có thể CÂN (Σ Nợ = Σ Có) mà vẫn sai, vì cân chỉ
+   * chứng minh mỗi bút toán đủ hai vế. Một tài khoản ASSET âm nghĩa là đã ghi Có nhiều hơn Nợ —
+   * ví dụ xuất kho (Có INVENTORY) mà chưa từng nhập kho (Nợ INVENTORY). Nhìn bảng này thấy ngay,
+   * còn nhìn tổng Nợ/Có thì không.
+   */
+  async trialBalance(query: TrialBalanceQueryType, actor?: { userId?: number | null; roleName?: string | null }) {
+    const branchId = await resolveBranchScope(this.prismaService, actor, query.branchId)
+    const rows = await this.repo.trialBalance({
+      fromDate: query.fromDate,
+      toDate: query.toDate,
+      branchId: branchId ?? undefined,
+    })
+
+    const accounts = rows.map(buildTrialBalanceRow)
+
+    const totalDebit = accounts.reduce((sum, row) => sum.add(row.debit), new Prisma.Decimal(0))
+    const totalCredit = accounts.reduce((sum, row) => sum.add(row.credit), new Prisma.Decimal(0))
+
+    return toMoneyNumbers({
+      fromDate: query.fromDate ?? null,
+      toDate: query.toDate ?? null,
+      branchId: branchId ?? null,
+      accounts,
+      totals: {
+        debit: totalDebit,
+        credit: totalCredit,
+        difference: totalDebit.sub(totalCredit),
+        abnormalAccounts: accounts.filter((row) => row.abnormal).length,
+      },
+    })
   }
 
   async cashBookLines(

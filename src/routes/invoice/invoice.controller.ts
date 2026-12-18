@@ -1,8 +1,15 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common'
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common'
 import { ZodSerializerDto } from 'nestjs-zod'
 import { ActiveUser } from '@/shared/decorators/active-user.decorator'
 import { AccessTokenPayload } from '@/shared/types/jwt.types'
-import { InvoiceOrderParamDTO, InvoiceParamDTO, InvoiceResDTO, IssueInvoiceDTO } from '@/routes/invoice/invoice.dtos'
+import {
+  InvoiceListQueryDTO,
+  InvoiceOrderParamDTO,
+  InvoicePageResDTO,
+  InvoiceParamDTO,
+  InvoiceResDTO,
+  IssueInvoiceDTO,
+} from '@/routes/invoice/invoice.dtos'
 import { InvoiceService } from '@/routes/invoice/invoice.service'
 
 /**
@@ -18,6 +25,13 @@ export class InvoiceController {
   @ZodSerializerDto(InvoiceResDTO)
   async issue(@Body() body: IssueInvoiceDTO, @ActiveUser() user: AccessTokenPayload) {
     return await this.invoiceService.issue(body, user)
+  }
+
+  /** Danh sách phiếu tính tiền — tra theo số phiếu, tên khách, SĐT hoặc mã đơn */
+  @Get()
+  @ZodSerializerDto(InvoicePageResDTO)
+  async list(@Query() query: InvoiceListQueryDTO, @ActiveUser() user: AccessTokenPayload) {
+    return await this.invoiceService.list(query, user)
   }
 
   @Get(':id')
