@@ -4,7 +4,19 @@ import { PrismaService } from '@/shared/service/prisma.service'
 import { CacheService } from '@/cache/services/cache.service'
 import { CACHE_KEYS } from '@/cache/cache.constant'
 import { HTTPMethod, roleName } from '@/shared/constants/role.constant'
-const prisma = new PrismaService()
+
+/**
+ * KHÔNG tạo PrismaClient riêng ở module scope như trước (`const prisma = new PrismaService()`).
+ *
+ * Script này bootstrap cả AppModule, mà AppModule có nhiều provider cũng dựng PrismaClient của
+ * riêng nó (PaymentModule, WebSocketsModule, SharedModule). Mỗi client có pool riêng (mặc định
+ * 2×số core+1, trên EC2 là 3). Thêm một client thứ hai ở đây chỉ để đọc/ghi Permission là tự mình
+ * tranh connection với chính những client của app, trong khi `app.init()` lại chạy cron/queue/redis
+ * đồng thời — đó là nguồn của lần deploy chết tại `prisma.permission.findMany()`:
+ *   PrismaClientInitializationError: Timed out fetching a new connection (limit 3, timeout 10s)
+ * Dùng đúng client của app (`app.get(PrismaService)`) là một pool, và nó đã sống qua `app.init()`.
+ */
+let prisma: PrismaService
 
 // CHINH SACH PHAN QUYEN
 // module = doan dau cua path (/tables/getTableDetail/1 -> TABLES).
@@ -197,12 +209,16 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule)
 
   await app.init()
+  // Client của app, không phải client thứ hai: xem ghi chú ở đầu file.
+  prisma = app.get(PrismaService)
   const server = app.getHttpAdapter().getInstance()
-  const PermissionInDB = await prisma.permission.findMany({
-    where: {
-      deletedAt: null,
-    },
-  })
+  const PermissionInDB = await withPoolRetry(() =>
+    prisma.permission.findMany({
+      where: {
+        deletedAt: null,
+      },
+    }),
+  )
   if (!server._router) {
     console.error('Không phải là Express hoặc router chưa được khởi tạo.')
     await app.close()
@@ -430,6 +446,41 @@ const updateRole = async (UpdatePermissionIds: { id: number }[], roleName: strin
     })
     console.log('Add permissions to admin', hihi)
   }
+}
+
+/**
+ * Chịu được pool timeout thoáng qua.
+ *
+ * Trên EC2 `limit 3` và script này chạy ngay sau `migrate deploy` khi `app.init()` vừa dựng
+ * cron/queue/websocket xong: vài giây đầu pool chưa ổn định, và một lần hụt 10s là deploy đỏ
+ * dù code đúng. Đã gặp đúng lỗi này (run 49072940015): sổ và migration xong xuôi, chỉ bước gán
+ * quyền chết, nên route mới `POST /ledger/staff-receivable/settle` nằm không trong DB Permission
+ * => 403 cho mọi vai trò, kể cả ADMIN.
+ *
+ * Chỉ thử lại khi lỗi đúng là kiểu pool/khởi tạo (P2024 / PrismaClientInitializationError).
+ * Lỗi nghiệp vụ hay SQL sai thì ném ngay: thử lại chỉ làm log rối và che mất nguyên nhân thật.
+ */
+async function withPoolRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return await fn()
+    } catch (error: any) {
+      const code = error?.code ?? ''
+      const retryable =
+        code === 'P2024' ||
+        error?.constructor?.name === 'PrismaClientInitializationError' ||
+        /Timed out fetching a new connection|Can't reach database server/i.test(error?.message ?? '')
+      if (!retryable || attempt === attempts) throw error
+      lastError = error
+      const waitMs = attempt * 1000
+      console.warn(
+        `Kết nối DB chưa sẵn sàng (lần ${attempt}/${attempts}): ${error?.message?.split('\n')[0] ?? error}. Thử lại sau ${waitMs}ms…`,
+      )
+      await new Promise((resolve) => setTimeout(resolve, waitMs))
+    }
+  }
+  throw lastError
 }
 
 bootstrap()

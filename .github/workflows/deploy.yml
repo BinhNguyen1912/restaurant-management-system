@@ -23,9 +23,23 @@ jobs:
             set -eu
             cd /opt/restaurant/backend
             git pull origin main
-            docker compose --env-file .env.production up -d --build
+            # THỨ TỰ QUAN TRỌNG — đừng đổi lại thành `up -d --build` trước rồi mới migrate/seed.
+            #
+            # `up -d --build` đưa container MỚI lên ngay khi build xong: container mới có route mới
+            # nhưng bảng Permission chưa có dòng nào cho route đó, và guard đọc
+            # `permissions["METHOD:path"]` nên trả 403 cho **mọi** vai trò, kể cả ADMIN, cho tới khi
+            # bước seed chạy xong. Đã trúng đúng khe này ở run 49072940015 (main 11b476c): container
+            # mới chạy 4 ngày mà `POST /ledger/staff-receivable/settle` không ai gọi được.
+            #
+            # Build trước nhưng KHÔNG thay container: image tag `res-mana-be:latest` được cập nhật,
+            # còn container đang chạy vẫn giữ image cũ đã untag. Migration và seed chạy trên image
+            # mới, traffic vẫn ở container cũ — container cũ không có route mới nên không cần
+            # permission, cũng không ai nhận 403. `up -d` ở cuối mới recreate vì image id đã đổi.
+            docker compose --env-file .env.production build be
             docker compose --env-file .env.production run --rm --entrypoint "" be npx prisma migrate deploy
             # Route mới cần dòng Permission trước khi guard cho qua; thiếu bước này mọi vai trò
-            # nhận 403 dù code đúng. Script quét route đang có trong app rồi gán lại quyền.
+            # nhận 403 dù code đúng. Script quét route đang có trong image mới rồi gán lại quyền.
             docker compose --env-file .env.production run --rm --entrypoint "" be node dist/scripts/ScriptOfSystem/create-permissions.js
+            # Quyền đã có trong DB ⇒ giờ mới đưa container mới lên nhận traffic.
+            docker compose --env-file .env.production up -d
             docker image prune -f
